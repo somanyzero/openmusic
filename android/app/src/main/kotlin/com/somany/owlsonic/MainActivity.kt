@@ -1,4 +1,4 @@
-package com.ttfd.owlsonic
+package com.somany.owlsonic
 
 import android.os.StatFs
 import com.ryanheise.audioservice.AudioServiceActivity

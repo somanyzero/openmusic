@@ -196,11 +196,41 @@ jobs:
           name: release-linux
           path: dist/*.tar.gz
 
+  build-ios:
+    name: iOS (.ipa unsigned)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies & build unsigned iOS release
+        run: |
+          flutter pub get
+          ./tool/build_release.sh ios --no-codesign
+
+      - name: Package unsigned .ipa
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          STAGE_DIR=$(mktemp -d)
+          mkdir -p "$STAGE_DIR/Payload" dist
+          cp -R build/ios/iphoneos/Runner.app "$STAGE_DIR/Payload/"
+          (cd "$STAGE_DIR" && zip -qr "$GITHUB_WORKSPACE/dist/OwlSonic-${TAG}-iOS-unsigned.ipa" Payload)
+          rm -rf "$STAGE_DIR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: dist/*.ipa
+
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [build-macos, build-android, build-windows, build-linux]
-    if: always() && (needs.build-macos.result == 'success' || needs.build-android.result == 'success' || needs.build-windows.result == 'success' || needs.build-linux.result == 'success')
+    needs: [build-macos, build-ios, build-android, build-windows, build-linux]
+    if: always() && (needs.build-macos.result == 'success' || needs.build-ios.result == 'success' || needs.build-android.result == 'success' || needs.build-windows.result == 'success' || needs.build-linux.result == 'success')
     steps:
       - uses: actions/download-artifact@v4
         with:

@@ -213,7 +213,7 @@ Future<void> main() async {
           commands: getIt<PlaybackCommandBus>(),
         ),
         config: const AudioServiceConfig(
-          androidNotificationChannelId: 'com.ttfd.owlsonic.audio',
+          androidNotificationChannelId: 'com.somany.owlsonic.audio',
           androidNotificationChannelName: 'Audio playback',
           androidNotificationOngoing: true,
         ),

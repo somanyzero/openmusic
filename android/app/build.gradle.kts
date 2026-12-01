@@ -15,7 +15,7 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    namespace = "com.ttfd.owlsonic"
+    namespace = "com.somany.owlsonic"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
@@ -29,7 +29,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.ttfd.owlsonic"
+        applicationId = "com.somany.owlsonic"
         minSdk = 24
         targetSdk = 36
         versionCode = flutter.versionCode

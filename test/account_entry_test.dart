@@ -251,7 +251,7 @@ void main() {
     ) async {
       PackageInfo.setMockInitialValues(
         appName: 'OwlSonic',
-        packageName: 'com.ttfd.owlsonic',
+        packageName: 'com.somany.owlsonic',
         version: '0.4.2',
         buildNumber: '17',
         buildSignature: '',

@@ -93,9 +93,12 @@ class ArtistCatalogCubit extends Cubit<ArtistCatalogState> {
        _accountService = accountService,
        _trackRepository = trackRepository,
        super(const ArtistCatalogState()) {
-    _trackChangesSub = _trackRepository?.watchChanges().listen((_) {
-      unawaited(_syncLibraryMatches());
-    });
+    _trackChangesSub = _trackRepository?.watchChanges().listen(
+      (_) {
+        if (!isClosed) unawaited(_syncLibraryMatches());
+      },
+      onError: (_, _) {},
+    );
   }
 
   final ArtistCatalogRepository _lookup;

@@ -66,7 +66,7 @@
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<string>com.ttfd.owlsonic.background_task</string>
+		<string>com.somany.owlsonic.background_task</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>

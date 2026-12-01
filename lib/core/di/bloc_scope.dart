@@ -139,6 +139,9 @@ class BlocScope extends StatelessWidget {
             hasLocalUserFile: (track) {
               final path = track.filePath;
               if (path == null || path.isEmpty) return false;
+              if (!p.isAbsolute(path) && !getIt.isRegistered<String>()) {
+                return false;
+              }
               final resolved = p.isAbsolute(path)
                   ? path
                   : p.join(getIt<String>(), path);
@@ -147,6 +150,7 @@ class BlocScope extends StatelessWidget {
             canPlayTrack: getIt<PlaybackController>().canPlay,
             onReportProgress:
                 (track, position, duration, {required completed}) {
+                  if (!getIt.isRegistered<PlaybackProgressReporter>()) return;
                   final reporter = getIt<PlaybackProgressReporter>();
                   if (!track.isSharedPlayable) {
                     final ref = TrackItemRef(track.id);

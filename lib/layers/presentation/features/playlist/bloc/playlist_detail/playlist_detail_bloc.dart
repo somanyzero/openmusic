@@ -84,7 +84,6 @@ class PlaylistDetailBloc
     emit(PlaylistDetailLoading());
     _hasLoaded = false;
     await _playlistSubscription?.cancel();
-    await _trackSubscription?.cancel();
     _playlistSubscription = _watchPlaylist(event.playlistId).listen(
       (playlist) {
         if (!isClosed) add(_PlaylistDetailSnapshotReceived(playlist));
@@ -93,7 +92,7 @@ class PlaylistDetailBloc
         if (!isClosed) add(_PlaylistDetailStreamErrored(error, stackTrace));
       },
     );
-    _trackSubscription = _trackChanges.listen(
+    _trackSubscription ??= _trackChanges.listen(
       (_) {
         if (!isClosed) add(const _PlaylistTrackDataChanged());
       },

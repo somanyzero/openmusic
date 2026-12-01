@@ -86,9 +86,12 @@ class AlbumCubit extends Cubit<AlbumState> {
        _accountService = accountService,
        _trackRepository = trackRepository,
        super(const AlbumState()) {
-    _trackChangesSub = _trackRepository?.watchChanges().listen((_) {
-      unawaited(_syncLibraryMatches());
-    });
+    _trackChangesSub = _trackRepository?.watchChanges().listen(
+      (_) {
+        if (!isClosed) unawaited(_syncLibraryMatches());
+      },
+      onError: (_, _) {},
+    );
   }
 
   final AlbumLookupRepository _lookup;

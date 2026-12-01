@@ -50,10 +50,16 @@ class WaveReadinessCubit extends Cubit<WaveReadinessState> {
   Future<void> initialize() async {
     if (_changes != null) return;
     // Analysis finishes track by track; coalesce the bursts of changes.
-    _changes = _repository.watchChanges().listen((_) {
-      _pending?.cancel();
-      _pending = Timer(_refreshDelay, () => unawaited(refresh()));
-    });
+    _changes = _repository.watchChanges().listen(
+      (_) {
+        if (isClosed) return;
+        _pending?.cancel();
+        _pending = Timer(_refreshDelay, () {
+          if (!isClosed) unawaited(refresh());
+        });
+      },
+      onError: (_, _) {},
+    );
     await refresh();
   }
 

@@ -8,10 +8,10 @@
 PRODUCT_NAME = OwlSonic
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.example.openmusic
+PRODUCT_BUNDLE_IDENTIFIER = com.somany.owlsonic
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 com.example. All rights reserved.
+PRODUCT_COPYRIGHT = Copyright © 2026 com.somany. All rights reserved.
 
 // Stable signing so Keychain access ("Always Allow") survives rebuilds; an
 // ad-hoc signature makes every build a new app to the Keychain. Manual style
