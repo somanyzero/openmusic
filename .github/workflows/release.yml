@@ -45,8 +45,8 @@ jobs:
 
       - name: Configure ad-hoc signing for CI runner
         run: |
+          sed -i '' 's/^CODE_SIGN_IDENTITY =.*/CODE_SIGN_IDENTITY = -/' macos/Runner/Configs/AppInfo.xcconfig
           sed -i '' 's/^DEVELOPMENT_TEAM =.*/DEVELOPMENT_TEAM =/' macos/Runner/Configs/AppInfo.xcconfig
-          printf '\nCODE_SIGN_IDENTITY = -\nCODE_SIGN_STYLE = Manual\n' >> macos/Runner/Configs/Release.xcconfig
 
       - name: Install dependencies & build macOS release
         run: |
