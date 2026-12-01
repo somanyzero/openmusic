@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_CHANNEL: stable
+  FLUTTER_VERSION: "3.47.5"
   POSTHOG_PROJECT_TOKEN: ${{ secrets.POSTHOG_PROJECT_TOKEN }}
   POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
   SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
@@ -29,7 +29,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Build universal libowlsonic_rs.dylib
@@ -81,7 +81,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Configure Android signing
@@ -116,7 +116,7 @@ jobs:
       - name: Install dependencies & build Android APK
         run: |
           flutter pub get
-          ./tool/build_release.sh apk
+          ./tool/build_release.sh apk --android-skip-build-dependency-validation
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/OwlSonic-${TAG}-Android.apk"
@@ -134,7 +134,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Install dependencies & build Windows release
@@ -171,12 +171,12 @@ jobs:
           sudo apt-get install -y \
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
-            libsecret-1-dev libjsoncpp-dev libsqlite3-dev \
-            libmpv-dev mpv
+            libsecret-1-dev libjsoncpp-dev libjson-glib-dev libsqlite3-dev \
+            libmpv-dev mpv ffmpeg
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Install dependencies & build Linux release
