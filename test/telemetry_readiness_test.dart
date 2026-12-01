@@ -78,14 +78,14 @@ void main() {
           InMemorySharedPreferencesAsync.empty();
       addTearDown(() => SharedPreferencesAsyncPlatform.instance = null);
       final first = SharedPreferencesTelemetryConsentStore();
-      expect(await first.load(), isFalse);
-      expect(await first.loadAnalytics(), isFalse);
-      await first.save(true);
-      await first.saveAnalytics(true);
+      expect(await first.load(), isTrue);
+      expect(await first.loadAnalytics(), isTrue);
+      await first.save(false);
+      await first.saveAnalytics(false);
       final restarted = SharedPreferencesTelemetryConsentStore();
-      expect(await restarted.load(), isTrue);
-      expect(await restarted.loadAnalytics(), isTrue);
-      await restarted.saveAnalytics(false);
+      expect(await restarted.load(), isFalse);
+      expect(await restarted.loadAnalytics(), isFalse);
+      await restarted.save(true);
       expect(await first.load(), isTrue);
       expect(await first.loadAnalytics(), isFalse);
     },
@@ -370,13 +370,31 @@ void main() {
       );
       await tracker.logEvent('first_playback_started');
       await tracker.logEvent(
+        'playback_started',
+        properties: {'source_category': 'cloud', 'duration_ms': 280},
+      );
+      await tracker.logEvent(
+        'playback_failed',
+        properties: {'source_category': 'cloud', 'error_category': 'network'},
+      );
+      await tracker.logEvent(
         'wave_started',
-        properties: {'wave_mode': 'artist'},
+        properties: {'wave_mode': 'artist', 'mix_mode': 'balanced', 'duration_ms': 420},
+      );
+      await tracker.logEvent(
+        'wave_empty',
+        properties: {'wave_mode': 'default', 'mix_mode': 'discover'},
+      );
+      await tracker.logEvent(
+        'wave_failed',
+        properties: {'wave_mode': 'mood', 'error_category': 'server'},
       );
       await tracker.logEvent(
         'offline_download_completed',
         properties: {'source_category': 'cloud'},
       );
+      await tracker.logEvent('sync_completed', properties: {'duration_ms': 900});
+      await tracker.logEvent('workspace_switched', properties: {'duration_ms': 120});
       await tracker.logEvent(
         'sync_failed',
         properties: {'error_category': 'server'},

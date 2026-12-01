@@ -179,23 +179,26 @@ class BlocScope extends StatelessWidget {
                   };
                   if (providerPair == null) return;
                   unawaited(() async {
-                    final externalId = await getIt<CloudLocalStore>()
-                        .findExternalItemId(providerPair.$1, providerPair.$2);
-                    if (externalId == null) return;
-                    final ref = ExternalLibraryRef(externalId);
-                    if (completed) {
-                      await reporter.onPause(
-                        ref,
-                        position: position,
-                        duration: duration,
-                      );
-                    } else {
-                      await reporter.onPosition(
-                        ref,
-                        position: position,
-                        duration: duration,
-                      );
-                    }
+                    try {
+                      if (!getIt.isRegistered<CloudLocalStore>()) return;
+                      final externalId = await getIt<CloudLocalStore>()
+                          .findExternalItemId(providerPair.$1, providerPair.$2);
+                      if (externalId == null) return;
+                      final ref = ExternalLibraryRef(externalId);
+                      if (completed) {
+                        await reporter.onPause(
+                          ref,
+                          position: position,
+                          duration: duration,
+                        );
+                      } else {
+                        await reporter.onPosition(
+                          ref,
+                          position: position,
+                          duration: duration,
+                        );
+                      }
+                    } catch (_) {}
                   }());
                 },
             onExternalPlayCompleted: (track, listened) {
@@ -209,13 +212,19 @@ class BlocScope extends StatelessWidget {
               };
               if (providerPair == null) return;
               unawaited(() async {
-                final externalId = await getIt<CloudLocalStore>()
-                    .findExternalItemId(providerPair.$1, providerPair.$2);
-                if (externalId == null) return;
-                await getIt<ExternalPlayReporter>().record(
-                  externalId,
-                  listenedMs: listened.inMilliseconds,
-                );
+                try {
+                  if (!getIt.isRegistered<CloudLocalStore>() ||
+                      !getIt.isRegistered<ExternalPlayReporter>()) {
+                    return;
+                  }
+                  final externalId = await getIt<CloudLocalStore>()
+                      .findExternalItemId(providerPair.$1, providerPair.$2);
+                  if (externalId == null) return;
+                  await getIt<ExternalPlayReporter>().record(
+                    externalId,
+                    listenedMs: listened.inMilliseconds,
+                  );
+                } catch (_) {}
               }());
             },
           ),

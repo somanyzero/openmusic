@@ -100,13 +100,23 @@ class AudioIngestionWorker {
     _again = false;
     _wakeTimer?.cancel();
     _wakeTimer = null;
+    for (final token in List<CancelToken>.of(_cancelTokens.values)) {
+      if (!token.isCancelled) token.cancel('worker_stopped');
+    }
   }
 
   Future<void> dispose() async {
+    if (_disposed) return;
     _disposed = true;
     stop();
     _scope.removeListener(_onScopeChanged);
-    await _progress.close();
+    final running = _running;
+    if (running != null) {
+      await running
+          .then<void>((_) {}, onError: (Object _) {})
+          .timeout(const Duration(milliseconds: 500), onTimeout: () {});
+    }
+    if (!_progress.isClosed) await _progress.close();
   }
 
   /// Processes every runnable job of the signed-in account once. Concurrent

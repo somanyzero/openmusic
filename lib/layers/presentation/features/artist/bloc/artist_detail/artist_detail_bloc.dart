@@ -62,9 +62,11 @@ class ArtistDetailBloc extends Bloc<ArtistDetailEvent, ArtistDetailState> {
     _artistId = event.artistId;
     await _subscription?.cancel();
     _subscription = _watchArtist(event.artistId).listen(
-      (artist) => add(_ArtistDetailSnapshotReceived(artist)),
+      (artist) {
+        if (!isClosed) add(_ArtistDetailSnapshotReceived(artist));
+      },
       onError: (Object error, StackTrace stackTrace) {
-        add(_ArtistDetailStreamErrored(error, stackTrace));
+        if (!isClosed) add(_ArtistDetailStreamErrored(error, stackTrace));
       },
     );
   }

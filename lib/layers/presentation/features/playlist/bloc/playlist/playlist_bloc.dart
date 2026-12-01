@@ -33,7 +33,7 @@ class PlaylistBloc extends Bloc<PlaylistEvent, PlaylistState> {
           'Stream error: $error, stackTrace: $stackTrace',
           operation: 'playlists.watch',
         );
-        add(_PlaylistStreamErrored(error, stackTrace));
+        if (!isClosed) add(_PlaylistStreamErrored(error, stackTrace));
       },
     );
   }

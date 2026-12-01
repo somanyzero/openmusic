@@ -2,14 +2,13 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
-import 'package:easy_localization/easy_localization.dart';
+import 'package:audio_service/audio_service.dart';
+import 'package:easy_localization/easy_localization.dart' hide TextDirection;
 import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:audio_service/audio_service.dart';
-import 'package:package_info_plus/package_info_plus.dart';
+import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:owlsonic/core/app_router/app_router.dart';
-import 'package:owlsonic/core/bootstrap/app_bootstrap.dart';
 import 'package:owlsonic/core/bootstrap/app_initializer.dart';
 import 'package:owlsonic/core/bootstrap/app_lifecycle_scope.dart';
 import 'package:owlsonic/core/bootstrap/bootstrap_host.dart';
@@ -17,23 +16,25 @@ import 'package:owlsonic/core/config/owlsonic_api_config.dart';
 import 'package:owlsonic/core/di/bloc_scope.dart';
 import 'package:owlsonic/core/di/di.dart';
 import 'package:owlsonic/core/native/owlsonic_native_bridge.dart';
+import 'package:owlsonic/core/network/owlsonic/auth_session.dart';
+import 'package:owlsonic/core/services/audio_player/owlsonic_audio_handler.dart';
 import 'package:owlsonic/core/services/cloud/auto_sync_settings.dart';
 import 'package:owlsonic/core/services/cloud/device_storage_mode_store.dart';
 import 'package:owlsonic/core/services/playback/playback_controller.dart';
-import 'package:owlsonic/core/services/audio_player/owlsonic_audio_handler.dart';
-import 'package:owlsonic/core/telemetry/sentry_crash_reporter.dart';
+import 'package:owlsonic/core/services/workspace/account_workspace_controller.dart';
+import 'package:owlsonic/core/telemetry/app_diagnostics_log.dart';
 import 'package:owlsonic/core/telemetry/posthog_analytics_tracker.dart';
+import 'package:owlsonic/core/telemetry/sentry_crash_reporter.dart';
 import 'package:owlsonic/core/telemetry/telemetry_consent_store.dart';
-import 'package:owlsonic/core/network/owlsonic/auth_session.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
-import 'package:owlsonic/layers/domain/repositories/playback_command_bus.dart';
 import 'package:owlsonic/core/utils/app_bloc_observer.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
+import 'package:owlsonic/layers/domain/repositories/playback_command_bus.dart';
 import 'package:owlsonic/layers/presentation/features/onboarding/bloc/onboarding_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/onboarding/ui/welcome_screen.dart';
 import 'package:owlsonic/layers/presentation/features/startup/ui/startup_screen.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -46,11 +47,67 @@ Future<void> main() async {
     JustAudioMediaKit.ensureInitialized();
   }
 
+  ErrorWidget.builder = (FlutterErrorDetails details) => Directionality(
+    textDirection: TextDirection.ltr,
+    child: ColoredBox(
+      color: AppColors.bg,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: AppColors.error,
+                  size: 36,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Something went wrong while rendering this view.',
+                  textAlign: TextAlign.center,
+                  style: AppText.bodyM.copyWith(color: AppColors.text),
+                ),
+                if (kDebugMode) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    details.exceptionAsString(),
+                    textAlign: TextAlign.center,
+                    maxLines: 6,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.bodyXS.copyWith(color: AppColors.textSub),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  void writeLastErrorLog(String source, Object error, StackTrace? stack) {
+    unawaited(() async {
+      try {
+        final dir = await getApplicationSupportDirectory();
+        final file = File('${dir.path}${Platform.pathSeparator}last_flutter_error.log');
+        final stamp = DateTime.now().toUtc().toIso8601String();
+        await file.writeAsString(
+          '[$stamp] $source\n$error\n${stack ?? StackTrace.current}\n',
+          flush: true,
+        );
+      } catch (_) {}
+    }());
+  }
+
   FlutterError.onError = (details) {
     if (kDebugMode) {
       FlutterError.presentError(details);
     }
     if (!details.silent) {
+      writeLastErrorLog('flutter.framework', details.exception, details.stack);
       unawaited(
         AppLogger.captureException(
           details.exception,
@@ -61,6 +118,7 @@ Future<void> main() async {
     }
   };
   PlatformDispatcher.instance.onError = (error, stack) {
+    writeLastErrorLog('flutter.platform_dispatcher', error, stack);
     unawaited(
       AppLogger.captureException(
         error,
@@ -91,10 +149,14 @@ Future<void> main() async {
   AppLogger.configure(crashReporter);
 
   String? appDir;
-  AppBootstrap? bootstrap;
+  AccountWorkspaceController? workspaceController;
   StreamSubscription<AuthStatus>? authChangesSub;
+  var audioInitialized = false;
+  var firstFrameRan = false;
+
   final initializer = AppInitializer([
     BootstrapStep(BootstrapPhase.telemetryConsent, () async {
+      await AppDiagnosticsLog.instance.initialize();
       try {
         consentEnabled = await consentStore.load();
         analyticsEnabled = await consentStore.loadAnalytics();
@@ -114,15 +176,13 @@ Future<void> main() async {
       appDir = (await getApplicationDocumentsDirectory()).path;
     }),
     BootstrapStep(BootstrapPhase.dependencies, () async {
-      // A misconfigured release build stops here, on the startup error
-      // screen, instead of shipping a cloud mode that can never connect.
       OwlSonicApiConfig.fromEnvironment().ensureReleaseReady(
         releaseMode: kReleaseMode,
       );
       await authChangesSub?.cancel();
       authChangesSub = null;
       if (getIt.isRegistered<String>()) await getIt.reset();
-      await configureDependencies(
+      workspaceController = await configureAppWithAccountWorkspaces(
         appDir: appDir!,
         crashReporter: crashReporter,
         analyticsTracker: analyticsTracker,
@@ -130,8 +190,6 @@ Future<void> main() async {
         initialTelemetryConsent: consentEnabled,
         initialAnalyticsConsent: analyticsEnabled,
       );
-      // Playback reads the device storage mode on every request; the old
-      // first-launch question no longer loads it.
       var lastEpoch = getIt<AuthSession>().epoch;
       authChangesSub = getIt<AuthSession>().changes.listen((_) {
         final epoch = getIt<AuthSession>().epoch;
@@ -144,10 +202,11 @@ Future<void> main() async {
       await getIt<AutoSyncSettings>().load();
     }),
     BootstrapStep(BootstrapPhase.recovery, () async {
-      bootstrap ??= AppBootstrap(getIt);
-      await bootstrap!.run();
+      // Workspace bootstrap lifecycle observer is started inside
+      // AccountWorkspaceController.initialize().
     }),
     BootstrapStep(BootstrapPhase.audio, () async {
+      if (audioInitialized) return;
       await AudioService.init(
         builder: () => OwlsonicAudioHandler(
           playback: getIt<PlaybackController>(),
@@ -159,6 +218,7 @@ Future<void> main() async {
           androidNotificationOngoing: true,
         ),
       );
+      audioInitialized = true;
     }),
   ]);
 
@@ -167,7 +227,11 @@ Future<void> main() async {
       initializer: initializer,
       appBuilder: (_) => MainApp(
         onFirstFrame: () async {
-          unawaited(bootstrap!.startDeferred());
+          if (firstFrameRan) return;
+          firstFrameRan = true;
+          if (workspaceController != null) {
+            unawaited(workspaceController!.startDeferredWorkers());
+          }
           final stopwatch = Stopwatch()..start();
           if (consentEnabled) unawaited(crashReporter.setEnabled(true));
           if (analyticsEnabled) unawaited(analyticsTracker.setEnabled(true));
@@ -189,19 +253,68 @@ class MainApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return BlocScope(
-      child: AppLifecycleScope(
-        onFirstFrame: onFirstFrame,
-        child: MaterialApp.router(
-          theme: AppTheme.dark,
-          debugShowCheckedModeBanner: false,
-          routerConfig: AppRouter.router,
-          localizationsDelegates: context.localizationDelegates,
-          supportedLocales: context.supportedLocales,
-          locale: context.locale,
-          builder: (context, child) => _StartupGate(child: child),
+    final workspaceController =
+        getIt.isRegistered<AccountWorkspaceController>()
+        ? getIt<AccountWorkspaceController>()
+        : null;
+
+    if (workspaceController == null) {
+      return BlocScope(
+        child: AppLifecycleScope(
+          onFirstFrame: onFirstFrame,
+          child: MaterialApp.router(
+            theme: AppTheme.dark,
+            debugShowCheckedModeBanner: false,
+            routerConfig: AppRouter.router,
+            localizationsDelegates: context.localizationDelegates,
+            supportedLocales: context.supportedLocales,
+            locale: context.locale,
+            builder: (context, child) => _StartupGate(child: child),
+          ),
         ),
-      ),
+      );
+    }
+
+    return ValueListenableBuilder<AccountWorkspaceState>(
+      valueListenable: workspaceController.state,
+      builder: (context, ws, _) {
+        if (ws.isSwitching) {
+          return const Directionality(
+            key: ValueKey('workspace-switching-screen'),
+            textDirection: TextDirection.ltr,
+            child: ColoredBox(
+              color: AppColors.bg,
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppColors.accent,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+        return BlocScope(
+          key: ValueKey('workspace-bloc-scope-${ws.generation}'),
+          child: AppLifecycleScope(
+            key: ValueKey('workspace-lifecycle-${ws.generation}'),
+            onFirstFrame: onFirstFrame,
+            child: MaterialApp.router(
+              key: ValueKey('workspace-router-app-${ws.generation}'),
+              theme: AppTheme.dark,
+              debugShowCheckedModeBanner: false,
+              routerConfig: AppRouter.router,
+              localizationsDelegates: context.localizationDelegates,
+              supportedLocales: context.supportedLocales,
+              locale: context.locale,
+              builder: (context, child) => _StartupGate(child: child),
+            ),
+          ),
+        );
+      },
     );
   }
 }

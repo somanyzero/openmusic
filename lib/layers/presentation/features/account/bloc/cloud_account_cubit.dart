@@ -357,13 +357,20 @@ class CloudAccountCubit extends Cubit<CloudAccountState> {
   String? get _currentAccountId => _scope?.ownerKey ?? state.user?.id;
 
   Future<void> refreshMigration() async {
-    final migration = _migration;
-    final trackCount = migration != null && migration.available
-        ? (await migration.candidates()).length
-        : 0;
     if (isClosed) return;
-    final hasLocalPlaylists =
-        _playlistSync != null && await _playlistSync.hasLocalOnlyPlaylists();
+    final migration = _migration;
+    int trackCount = 0;
+    bool hasLocalPlaylists = false;
+    try {
+      trackCount = migration != null && migration.available
+          ? (await migration.candidates()).length
+          : 0;
+      if (isClosed) return;
+      hasLocalPlaylists =
+          _playlistSync != null && await _playlistSync.hasLocalOnlyPlaylists();
+    } catch (_) {
+      return;
+    }
     if (isClosed) return;
     final owner = _currentAccountId;
     final consent = _localSyncConsent;

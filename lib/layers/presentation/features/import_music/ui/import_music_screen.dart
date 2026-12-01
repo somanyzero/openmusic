@@ -57,10 +57,10 @@ class _ImportMusicScreenState extends State<ImportMusicScreen> {
 
   Future<void> _pasteLink() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
     final text = data?.text?.trim();
 
     if (text == null || text.isEmpty) {
-      if (!mounted) return;
       CustomSnackBar.info(context, context.tr('import.clipboardEmpty'));
       return;
     }

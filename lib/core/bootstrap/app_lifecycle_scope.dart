@@ -33,12 +33,17 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!mounted) return;
     switch (state) {
       case AppLifecycleState.inactive:
       case AppLifecycleState.paused:
       case AppLifecycleState.detached:
       case AppLifecycleState.hidden:
-        context.read<PlayerBloc>().add(PlayerSessionFlushRequested());
+        try {
+          context.read<PlayerBloc>().add(PlayerSessionFlushRequested());
+        } catch (_) {
+          // PlayerBloc may be temporarily unmounted during workspace switch.
+        }
       case AppLifecycleState.resumed:
         break;
     }

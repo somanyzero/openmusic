@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:owlsonic/layers/data/datasources/local/download_task/drift/download_task_table.dart';
@@ -79,7 +81,15 @@ part 'app_database.g.dart';
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
+  AppDatabase([QueryExecutor? executor])
+    : super(executor ?? _openConnection('owlsonic_database'));
+
+  AppDatabase.forWorkspace(
+    String databaseName, {
+    Future<Directory> Function()? databaseDirectory,
+  }) : super(
+         _openConnection(databaseName, databaseDirectory: databaseDirectory),
+       );
 
   @override
   int get schemaVersion => 28;
@@ -1176,11 +1186,14 @@ JOIN track_table ON track_table.id = legacy.track_id
     }
   }
 
-  static QueryExecutor _openConnection() {
+  static QueryExecutor _openConnection(
+    String name, {
+    Future<Directory> Function()? databaseDirectory,
+  }) {
     return driftDatabase(
-      name: "owlsonic_database",
-      native: const DriftNativeOptions(
-        databaseDirectory: getApplicationSupportDirectory,
+      name: name,
+      native: DriftNativeOptions(
+        databaseDirectory: databaseDirectory ?? getApplicationSupportDirectory,
         shareAcrossIsolates: true,
       ),
     );

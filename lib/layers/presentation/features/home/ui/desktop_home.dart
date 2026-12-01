@@ -389,7 +389,6 @@ class _ArtworkCard extends StatefulWidget {
     required this.title,
     required this.subtitle,
     required this.onTap,
-    this.dimmed = false,
     this.showPlayOverlay = true,
   });
 
@@ -397,7 +396,6 @@ class _ArtworkCard extends StatefulWidget {
   final String title;
   final String subtitle;
   final VoidCallback onTap;
-  final bool dimmed;
   final bool showPlayOverlay;
 
   @override
@@ -408,9 +406,7 @@ class _ArtworkCardState extends State<_ArtworkCard> {
   bool _hovered = false;
 
   @override
-  Widget build(BuildContext context) => Opacity(
-    opacity: widget.dimmed ? .5 : 1,
-    child: MouseRegion(
+  Widget build(BuildContext context) => MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       cursor: SystemMouseCursors.click,
@@ -448,7 +444,7 @@ class _ArtworkCardState extends State<_ArtworkCard> {
                         child: widget.cover,
                       ),
                     ),
-                    if (widget.showPlayOverlay && !widget.dimmed)
+                    if (widget.showPlayOverlay)
                       Positioned(
                         right: 8,
                         bottom: 8,
@@ -510,8 +506,7 @@ class _ArtworkCardState extends State<_ArtworkCard> {
           ),
         ),
       ),
-    ),
-  );
+    );
 }
 
 Widget _trackCover(Track track) => LayoutBuilder(
@@ -914,104 +909,126 @@ class _EmptyLibraryHome extends StatelessWidget {
         ),
       );
     }
-    return Column(
-      children: [
-        const SizedBox(height: 28),
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
+    final isSignedIn = status?.signedIn == true;
+    const accentGlow = Color(0xFF6366F1);
+
+    return Container(
+      key: const ValueKey('home-empty-hero'),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        color: AppColors.surface,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.08),
+          width: 1,
+        ),
+        gradient: RadialGradient(
+          center: const Alignment(0.78, -0.3),
+          radius: 1.35,
+          colors: [
+            accentGlow.withValues(alpha: 0.22),
+            accentGlow.withValues(alpha: 0.05),
+            Colors.transparent,
+          ],
+          stops: const [0.0, 0.48, 1.0],
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(28, 28, 28, 26),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const OwlSonicGlyph(
-                  type: OwlSonicGlyphType.library,
-                  size: 40,
-                  color: AppColors.muted,
-                ),
-                const SizedBox(height: 20),
                 Text(
                   context.tr('home.emptyTitle'),
-                  textAlign: TextAlign.center,
-                  style: AppText.display1,
+                  style: AppText.display2.copyWith(
+                    fontSize: 26,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5,
+                  ),
                 ),
-                const SizedBox(height: 10),
-                Text(
-                  context.tr('home.emptyDescription'),
-                  textAlign: TextAlign.center,
-                  style: AppText.bodyL.copyWith(color: AppColors.textSub),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Text(
+                    context.tr('home.emptyDescription'),
+                    style: AppText.bodyM.copyWith(
+                      color: AppColors.textSub,
+                      height: 1.45,
+                    ),
+                  ),
                 ),
-                const SizedBox(height: 24),
-                FilledButton.icon(
-                  onPressed: () => context.goNamed(AppRouterNames.importMusic),
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: Text(context.tr('home.addMusic')),
+                const SizedBox(height: 20),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    FilledButton.icon(
+                      key: const ValueKey('home-empty-add-music'),
+                      onPressed: () =>
+                          context.goNamed(AppRouterNames.importMusic),
+                      icon: const Icon(Icons.add_rounded, size: 18),
+                      label: Text(context.tr('home.addMusic')),
+                    ),
+                    if (!isSignedIn)
+                      OutlinedButton.icon(
+                        key: const ValueKey('home-empty-sign-in'),
+                        onPressed: () =>
+                            context.goNamed(AppRouterNames.account),
+                        icon: const Icon(
+                          Icons.person_outline_rounded,
+                          size: 17,
+                        ),
+                        label: Text(context.tr('catalog.signIn')),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 14),
-                Text(
-                  context.tr('home.dropHint'),
-                  style: AppText.bodyM.copyWith(fontSize: 12),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.file_upload_outlined,
+                      size: 14,
+                      color: AppColors.muted,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        context.tr('home.dropHint'),
+                        style: AppText.bodyXS.copyWith(color: AppColors.muted),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
           ),
-        ),
-        const SizedBox(height: 40),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: _LockedFeatureCard(
-              label: context.tr('waveSession.title'),
-              title: context.tr('home.startWave'),
-              description: context.tr('home.waveLocked'),
-              glyph: OwlSonicGlyphType.wave,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _LockedFeatureCard extends StatelessWidget {
-  const _LockedFeatureCard({
-    required this.label,
-    required this.title,
-    required this.description,
-    required this.glyph,
-  });
-
-  final String label;
-  final String title;
-  final String description;
-  final OwlSonicGlyphType glyph;
-
-  @override
-  Widget build(BuildContext context) => Opacity(
-    opacity: .6,
-    child: AppSurface(
-      radius: AppRadius.card,
-      padding: const EdgeInsets.fromLTRB(20, 15, 20, 15),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 80),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label.toUpperCase(), style: AppText.label),
-                  const SizedBox(height: 10),
-                  Text(title, style: AppText.display3),
-                  const SizedBox(height: 4),
-                  Text(description, style: AppText.bodyM),
-                ],
+          const SizedBox(width: 24),
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: accentGlow.withValues(alpha: 0.14),
+              border: Border.all(
+                color: accentGlow.withValues(alpha: 0.34),
+                width: 1,
               ),
             ),
-            const SizedBox(width: 12),
-            OwlSonicGlyph(type: glyph, size: 32, color: AppColors.muted),
-          ],
-        ),
+            child: const Center(
+              child: OwlSonicGlyph(
+                type: OwlSonicGlyphType.wave,
+                size: 32,
+                color: AppColors.accent,
+              ),
+            ),
+          ),
+        ],
       ),
-    ),
-  );
+    );
+  }
 }

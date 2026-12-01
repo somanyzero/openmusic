@@ -100,6 +100,8 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
   bool _waveGenerationInFlight = false;
   bool _waveNextTransitionSkipped = false;
   bool _installingWaveQueue = false;
+  Stopwatch? _playbackStartWatch;
+  String? _playbackStartSource;
   final AnalyticsTracker _analytics;
   final String Function() _newQueueItemId;
   final String Function() _newWaveSessionId;
@@ -576,12 +578,16 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
 
   void _subscribe() {
     _commandSub = _commands.commands.listen(
-      (command) => add(_PlayerSystemCommandReceived(command)),
+      (command) {
+        if (!isClosed) add(_PlayerSystemCommandReceived(command));
+      },
       onError: (e, st) =>
           AppLogger.log('[PlayerBloc] command bus error: $e, stackTrace: $st'),
     );
     _positionSub = _service.positionStream.listen(
-      (pos) => add(_PlayerPositionUpdated(pos, epoch: _queueEpoch)),
+      (pos) {
+        if (!isClosed) add(_PlayerPositionUpdated(pos, epoch: _queueEpoch));
+      },
       onError: (e, st) => AppLogger.log(
         '[PlayerBloc] positionStream error: $e, stackTrace: $st',
       ),
@@ -589,21 +595,27 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
     _durationSub = _service.durationStream
         .where((d) => d != null && d > Duration.zero)
         .listen(
-          (dur) => add(_PlayerDurationUpdated(dur!, epoch: _queueEpoch)),
+          (dur) {
+            if (!isClosed) {
+              add(_PlayerDurationUpdated(dur!, epoch: _queueEpoch));
+            }
+          },
           onError: (e, st) => AppLogger.log(
             '[PlayerBloc] durationStream error: $e, stackTrace: $st',
           ),
         );
 
     _playingSub = _service.playingStream.listen(
-      (playing) => add(_PlayerPlayingUpdated(playing)),
+      (playing) {
+        if (!isClosed) add(_PlayerPlayingUpdated(playing));
+      },
       onError: (e, st) => AppLogger.log(
         '[PlayerBloc] playingStream error: $e, stackTrace: $st',
       ),
     );
     _indexSub = _service.indexStream.listen(
       (index) {
-        if (index != null) {
+        if (index != null && !isClosed) {
           add(_PlayerIndexUpdated(index, epoch: _queueEpoch));
         }
       },
@@ -611,7 +623,9 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
           AppLogger.log('[PlayerBloc] indexStream error: $e, stackTrace: $st'),
     );
     _processingSub = _service.processingStream.listen(
-      (ps) => add(_PlayerProcessingUpdated(ps, epoch: _queueEpoch)),
+      (ps) {
+        if (!isClosed) add(_PlayerProcessingUpdated(ps, epoch: _queueEpoch));
+      },
       onError: (e, st) => AppLogger.log(
         '[PlayerBloc] processingStream error: $e, stackTrace: $st',
       ),
@@ -697,8 +711,42 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
         return true;
       }
       _queueEpoch++;
-      await _service.setQueue(queue.tracks, index: queue.startIndex);
       final nextTrack = queue.tracks[queue.startIndex];
+      _beginPlaybackTimer(nextTrack);
+      emit(
+        state.copyWith(
+          currentTrack: nextTrack,
+          isLoading: true,
+          position: Duration.zero,
+          duration: nextTrack.duration,
+        ),
+      );
+      await _service.setQueue(queue.tracks, index: queue.startIndex);
+      if (e.autoPlay) _startPlayback();
+      emit(
+        state.copyWith(
+          queue: queue.tracks,
+          queueItemIds: [for (final _ in queue.tracks) _newQueueItemId()],
+          // The slots and the Wave that made them are stored together.
+          queueProvenance: installWave == null
+              ? null
+              : List.filled(
+                  queue.tracks.length,
+                  QueueEntryProvenance.wave(installWave.id),
+                ),
+          waveSession: installWave ?? state.waveSession,
+          currentIndex: queue.startIndex,
+          currentTrack: nextTrack,
+          position: Duration.zero,
+          duration: nextTrack.duration,
+          shuffleIndices: state.isShuffleEnabled
+              ? _service.shuffleIndices
+              : null,
+        ),
+      );
+      _resetListening(nextTrack);
+      _lastSessionPosition = Duration.zero;
+      _scheduleSessionWrite(replaceQueue: true, position: Duration.zero);
       if (previousTrack != null && previousTrack.id != nextTrack.id) {
         await _recordListening(
           _listeningTracker.trackChanged(
@@ -730,31 +778,6 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
           isPlaying: state.isPlaying,
         );
       }
-      emit(
-        state.copyWith(
-          queue: queue.tracks,
-          queueItemIds: [for (final _ in queue.tracks) _newQueueItemId()],
-          // The slots and the Wave that made them are stored together.
-          queueProvenance: installWave == null
-              ? null
-              : List.filled(
-                  queue.tracks.length,
-                  QueueEntryProvenance.wave(installWave.id),
-                ),
-          waveSession: installWave ?? state.waveSession,
-          currentIndex: queue.startIndex,
-          currentTrack: nextTrack,
-          position: Duration.zero,
-          duration: nextTrack.duration,
-          shuffleIndices: state.isShuffleEnabled
-              ? _service.shuffleIndices
-              : null,
-        ),
-      );
-      _resetListening(nextTrack);
-      _lastSessionPosition = Duration.zero;
-      _scheduleSessionWrite(replaceQueue: true, position: Duration.zero);
-      if (e.autoPlay) _startPlayback();
       return true;
     } catch (e, st) {
       AppLogger.log('[PlayerBloc._onQueueSet] Error: $e, stackTrace: $st');
@@ -948,6 +971,9 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
 
       _waveGeneration = _scope.generation;
       _waveOwner = _scope.owner;
+      final waveStopwatch = Stopwatch()..start();
+      final mixModeName = _waveOrchestrator.activeMixMode.name;
+      final waveModeName = sourceName == 'unknown' ? 'default' : sourceName;
       emit(
         state.copyWith(
           waveSession: initialSession,
@@ -960,30 +986,71 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
         replaceQueue: true,
         emit: emit,
       );
+      waveStopwatch.stop();
       if (state.waveContinuationStatus == WaveContinuationStatus.ready) {
+        AppLogger.event(
+          'wave.started',
+          message: 'Wave started ($waveModeName / $mixModeName)',
+          durationMs: waveStopwatch.elapsedMilliseconds,
+          fields: {
+            'wave_mode': waveModeName,
+            'mix_mode': mixModeName,
+            'queue_length': state.queue.length,
+          },
+        );
         unawaited(
           _analytics.logEvent(
             'wave_started',
             properties: {
-              'wave_mode': sourceName == 'unknown' ? 'default' : sourceName,
+              'wave_mode': waveModeName,
+              'mix_mode': mixModeName,
+              'duration_ms': waveStopwatch.elapsedMilliseconds,
+              'item_count': state.queue.length,
+            },
+          ),
+        );
+      } else if (state.waveContinuationStatus == WaveContinuationStatus.waiting) {
+        await AppLogger.warning(
+          'Wave produced empty batch ($waveModeName / $mixModeName)',
+          operation: 'wave.empty',
+          durationMs: waveStopwatch.elapsedMilliseconds,
+          fields: {'wave_mode': waveModeName, 'mix_mode': mixModeName},
+        );
+        unawaited(
+          _analytics.logEvent(
+            'wave_empty',
+            properties: {
+              'wave_mode': waveModeName,
+              'mix_mode': mixModeName,
+              'duration_ms': waveStopwatch.elapsedMilliseconds,
             },
           ),
         );
       }
     } catch (error, stackTrace) {
-      await AppLogger.log(
-        '[PlayerBloc] Error starting Wave: '
-        '$error, stackTrace: $stackTrace',
+      final uiError = UiError.fromException(
+        error,
+        stackTrace,
+        operation: 'player.start_wave',
+      );
+      await AppLogger.captureException(
+        error,
+        stackTrace,
+        operation: 'wave.start_failed',
+        message: 'Error starting Wave: $error',
+        occurrenceId: uiError.occurrenceId,
+      );
+      unawaited(
+        _analytics.logEvent(
+          'wave_failed',
+          properties: {'error_category': 'unknown'},
+        ),
       );
       emit(
         state.copyWith(
           waveSession: initialSession,
           waveContinuationStatus: WaveContinuationStatus.waiting,
-          error: UiError.fromException(
-            error,
-            stackTrace,
-            operation: 'player.start_wave',
-          ),
+          error: uiError,
         ),
       );
     }
@@ -1874,7 +1941,12 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
           : state.currentIndex == e.index;
       if (isSameSlot) {
         final listened = _listenedDuration;
+        emit(state.copyWith(position: Duration.zero, isLoading: true));
         await _service.seekToIndex(e.index);
+        _startPlayback();
+        _lastObservedPosition = null;
+        _lastTransitionPosition = Duration.zero;
+        _scheduleSessionWrite(position: Duration.zero);
         await _recordListening(
           _listeningTracker.replayConfirmed(
             trackId: selectedTrack.id,
@@ -1883,13 +1955,18 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
             reason: ListeningTransitionReason.queueSelection,
           ),
         );
-        _lastObservedPosition = null;
-        _lastTransitionPosition = Duration.zero;
-        emit(state.copyWith(position: Duration.zero));
-        _scheduleSessionWrite(position: Duration.zero);
-        _startPlayback();
         return;
       }
+      _beginPlaybackTimer(selectedTrack);
+      emit(
+        state.copyWith(
+          currentIndex: e.index,
+          currentTrack: selectedTrack,
+          position: Duration.zero,
+          duration: selectedTrack.duration,
+          isLoading: true,
+        ),
+      );
       _listeningTracker.navigationRequested(
         ListeningNavigationIntent.queueSelection,
       );
@@ -2202,6 +2279,9 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
         e.state == PlaybackProcessingState.loading ||
         e.state == PlaybackProcessingState.buffering;
     emit(state.copyWith(isLoading: loading));
+    if (e.state == PlaybackProcessingState.ready) {
+      _finishPlaybackTimer();
+    }
     if (e.state == PlaybackProcessingState.completed) {
       final track = state.currentTrack;
       if (track != null) {
@@ -2227,13 +2307,68 @@ class PlayerBloc extends Bloc<PlayerEvent, PlayerState> {
     }
   }
 
+  void _beginPlaybackTimer(Track track) {
+    _playbackStartWatch = Stopwatch()..start();
+    if (track.isSharedPlayable) {
+      _playbackStartSource = 'shared';
+    } else if (track.isCloudTrack) {
+      _playbackStartSource = 'cloud';
+    } else if (track.filePath != null && track.filePath!.isNotEmpty) {
+      _playbackStartSource = 'local';
+    } else {
+      _playbackStartSource = switch (track.source.type) {
+        SourceType.soundcloud => 'soundcloud',
+        SourceType.youtube => 'youtube',
+        SourceType.spotify => 'spotify',
+        _ => 'other',
+      };
+    }
+  }
+
+  void _finishPlaybackTimer() {
+    final watch = _playbackStartWatch;
+    if (watch == null) return;
+    watch.stop();
+    final elapsedMs = watch.elapsedMilliseconds;
+    final source = _playbackStartSource ?? 'other';
+    _playbackStartWatch = null;
+    _playbackStartSource = null;
+    AppLogger.event(
+      'playback.ready',
+      message: 'Playback ready ($source) in ${elapsedMs}ms',
+      durationMs: elapsedMs,
+      fields: {'source_category': source},
+    );
+    unawaited(
+      _analytics.logEvent(
+        'playback_started',
+        properties: {
+          'source_category': source,
+          'duration_ms': elapsedMs,
+        },
+      ),
+    );
+  }
+
   void _startPlayback() {
     unawaited(
       _service.play().catchError((Object error, StackTrace stackTrace) {
+        _playbackStartWatch = null;
         unawaited(
-          AppLogger.log(
-            '[PlayerBloc] Error starting playback: '
-            '$error, stackTrace: $stackTrace',
+          AppLogger.captureException(
+            error,
+            stackTrace,
+            operation: 'playback.start_failed',
+            message: '[PlayerBloc] Error starting playback: $error',
+          ),
+        );
+        unawaited(
+          _analytics.logEvent(
+            'playback_failed',
+            properties: {
+              'source_category': _playbackStartSource ?? 'other',
+              'error_category': 'unknown',
+            },
           ),
         );
         if (!isClosed) add(_PlayerPlaybackFailed(error, stackTrace));

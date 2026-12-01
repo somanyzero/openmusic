@@ -72,12 +72,17 @@ class CloudPlaylistSync {
     final playlists = await _store.localOnlyPlaylists();
     for (final playlist in playlists) {
       if (!isCurrent()) return;
-      // The backend only accepts UUIDv7 ids; older playlists keep the device.
-      if (!isUuidV7(playlist.id)) continue;
+      var playlistId = playlist.id;
+      if (!isUuidV7(playlistId)) {
+        final nextId = _newItemId();
+        await _store.rekeyLocalPlaylist(playlistId, nextId);
+        playlistId = nextId;
+        if (!isCurrent()) return;
+      }
       try {
         final cloudTracks = await _store.cloudTrackIdsAmong(playlist.trackIds);
         if (!isCurrent()) return;
-        final detail = await _existingOrCreate(playlist.id, playlist.name);
+        final detail = await _existingOrCreate(playlistId, playlist.name);
         if (!isCurrent()) return;
         final remainingOnServer = <String, int>{};
         for (final item in detail.items) {
@@ -100,20 +105,20 @@ class CloudPlaylistSync {
             continue;
           }
           await _remote.addItem(
-            playlist.id,
+            playlistId,
             itemId: _newItemId(),
             trackId: trackId,
           );
         }
         if (!isCurrent()) return;
-        final refreshed = await _remote.get(playlist.id);
+        final refreshed = await _remote.get(playlistId);
         if (!isCurrent()) return;
         await _store.applyPlaylistDetail(refreshed);
       } on OwlSonicApiException catch (error) {
         if (error.isNetwork || error.isUnauthorized || error.isCancelled) {
           rethrow;
         }
-        await _log('promote ${playlist.id}', error);
+        await _log('promote $playlistId', error);
       }
     }
   }

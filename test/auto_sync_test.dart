@@ -308,13 +308,17 @@ void main() {
     });
 
     test(
-      'playlists with ids the server cannot accept stay on the device',
+      'playlists with legacy non-UUIDv7 ids are rekeyed to UUIDv7 and synced',
       () async {
         await track('c1', cloud: true);
         await playlist('legacy-id', ['c1']);
         await sync.reconcile();
-        expect(remote.calls, isEmpty);
-        expect(await store.isCloudPlaylist('legacy-id'), isFalse);
+        expect(remote.playlists.length, 1);
+        final promotedId = remote.playlists.keys.single;
+        expect(promotedId, isNot('legacy-id'));
+        expect(remote.playlists[promotedId], ['c1']);
+        expect(await store.isCloudPlaylist(promotedId), isTrue);
+        expect(await store.localOnlyPlaylists(), isEmpty);
       },
     );
 

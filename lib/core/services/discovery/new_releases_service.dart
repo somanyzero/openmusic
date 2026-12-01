@@ -105,10 +105,12 @@ class NewReleasesService {
     Dio? dio,
     required SharedPreferences prefs,
     required SharedPlayableSnapshotStore snapshots,
+    String workspaceKey = 'default',
     DateTime Function()? now,
   }) : _dio = dio ?? Dio(),
        _prefs = prefs,
        _snapshots = snapshots,
+       _workspaceKey = workspaceKey,
        _now = now ?? DateTime.now;
 
   static const _cacheKey = 'home.new_releases.v1';
@@ -118,7 +120,13 @@ class NewReleasesService {
   final Dio _dio;
   final SharedPreferences _prefs;
   final SharedPlayableSnapshotStore _snapshots;
+  final String _workspaceKey;
   final DateTime Function() _now;
+
+  String get _scopedCacheKey =>
+      _workspaceKey == 'default' ? _cacheKey : '$_cacheKey.$_workspaceKey';
+  String get _scopedCacheTsKey =>
+      _workspaceKey == 'default' ? _cacheTsKey : '$_cacheTsKey.$_workspaceKey';
 
   List<NewReleaseItem>? _memory;
   Future<List<NewReleaseItem>>? _inFlight;
@@ -127,7 +135,7 @@ class NewReleasesService {
   /// waiting on the network.
   List<NewReleaseItem>? peekCached() {
     if (_memory != null) return _memory;
-    final raw = _prefs.getString(_cacheKey);
+    final raw = _prefs.getString(_scopedCacheKey);
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -151,7 +159,7 @@ class NewReleasesService {
   }) {
     if (!forceRefresh) {
       final cached = peekCached();
-      final ts = _prefs.getInt(_cacheTsKey);
+      final ts = _prefs.getInt(_scopedCacheTsKey);
       if (cached != null &&
           cached.isNotEmpty &&
           ts != null &&
@@ -201,12 +209,12 @@ class NewReleasesService {
     }
 
     // 2. Fresh regional chart releases from Apple Music RSS (no API key needed).
-    final rssItems = await _fetchAppleRss(country);
-    rssItems.sort((a, b) {
-      final da = a.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
-      final db = b.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
-      return db.compareTo(da);
-    });
+    final rssItems = List<NewReleaseItem>.of(await _fetchAppleRss(country))
+      ..sort((a, b) {
+        final da = a.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final db = b.releaseDate ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return db.compareTo(da);
+      });
     for (final item in rssItems) {
       addItem(item);
       if (results.length >= 24) break;
@@ -216,11 +224,13 @@ class NewReleasesService {
       _memory = List.unmodifiable(results);
       unawaited(
         _prefs.setString(
-          _cacheKey,
+          _scopedCacheKey,
           jsonEncode([for (final r in results) r.toJson()]),
         ),
       );
-      unawaited(_prefs.setInt(_cacheTsKey, _now().millisecondsSinceEpoch));
+      unawaited(
+        _prefs.setInt(_scopedCacheTsKey, _now().millisecondsSinceEpoch),
+      );
     }
     return _memory ?? peekCached() ?? const [];
   }

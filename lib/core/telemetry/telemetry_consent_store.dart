@@ -21,14 +21,14 @@ final class SharedPreferencesTelemetryConsentStore
       _preferences ??= SharedPreferencesAsync();
 
   @override
-  Future<bool> load() async => await _instance.getBool(key) ?? false;
+  Future<bool> load() async => await _instance.getBool(key) ?? true;
 
   @override
   Future<void> save(bool enabled) => _instance.setBool(key, enabled);
 
   @override
   Future<bool> loadAnalytics() async =>
-      await _instance.getBool(analyticsKey) ?? false;
+      await _instance.getBool(analyticsKey) ?? true;
 
   @override
   Future<void> saveAnalytics(bool enabled) =>

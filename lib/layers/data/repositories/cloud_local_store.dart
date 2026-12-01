@@ -683,6 +683,46 @@ class CloudLocalStore implements SyncEventApplier {
     return result;
   }
 
+  /// Re-keys a device-only playlist (e.g. `soundcloud:artist:...`) to a valid
+  /// UUIDv7 [newId] while preserving all metadata, tracks, and archive/cleanup
+  /// links so [CloudPlaylistSync] can promote it to the server.
+  Future<void> rekeyLocalPlaylist(String oldId, String newId) =>
+      _runInTransaction(() async {
+        if (oldId == newId) return;
+        final existing = await (db.select(
+          db.playlistTable,
+        )..where((t) => t.id.equals(oldId))).getSingleOrNull();
+        if (existing == null) return;
+        await db.into(db.playlistTable).insert(
+          PlaylistTableCompanion.insert(
+            id: newId,
+            name: existing.name,
+            createdAt: existing.createdAt,
+            description: Value(existing.description),
+            imageUrl: Value(existing.imageUrl),
+            revision: Value(existing.revision + 1),
+          ),
+        );
+        await (db.update(
+          db.playlistTrackTable,
+        )..where((t) => t.playlistId.equals(oldId))).write(
+          PlaylistTrackTableCompanion(playlistId: Value(newId)),
+        );
+        await (db.update(
+          db.archivedPlaylistTrackTable,
+        )..where((t) => t.playlistId.equals(oldId))).write(
+          ArchivedPlaylistTrackTableCompanion(playlistId: Value(newId)),
+        );
+        await (db.update(
+          db.playlistCleanupDismissalTable,
+        )..where((t) => t.playlistId.equals(oldId))).write(
+          PlaylistCleanupDismissalTableCompanion(playlistId: Value(newId)),
+        );
+        await (db.delete(
+          db.playlistTable,
+        )..where((t) => t.id.equals(oldId))).go();
+      });
+
   /// Which of [trackIds] are cloud tracks.
   Future<Set<String>> cloudTrackIdsAmong(Iterable<String> trackIds) async {
     final ids = trackIds.toSet();

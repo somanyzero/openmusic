@@ -42,6 +42,7 @@ class ArtistsCubit extends Cubit<ArtistsState> {
     _subscription = watchArtists().listen(
       _onArtists,
       onError: (Object error, StackTrace stackTrace) {
+        if (isClosed) return;
         emit(
           ArtistsError(
             UiError.fromException(

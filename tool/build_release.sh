@@ -16,6 +16,7 @@ shift
 cd "$(dirname "$0")/.."
 
 defines=(--dart-define-from-file=config/production.json)
+[[ -f config/production.local.json ]] && defines+=(--dart-define-from-file=config/production.local.json)
 [[ -n "${SENTRY_DSN:-}" ]] && defines+=("--dart-define=SENTRY_DSN=${SENTRY_DSN}")
 [[ -n "${POSTHOG_PROJECT_TOKEN:-}" ]] && defines+=("--dart-define=POSTHOG_PROJECT_TOKEN=${POSTHOG_PROJECT_TOKEN}")
 [[ -n "${POSTHOG_HOST:-}" ]] && defines+=("--dart-define=POSTHOG_HOST=${POSTHOG_HOST}")

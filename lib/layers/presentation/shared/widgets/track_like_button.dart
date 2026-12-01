@@ -79,7 +79,11 @@ class TrackLikeButton extends StatelessWidget {
 
   String _tooltipFor(BuildContext context, TrackLikeLevel level) =>
       switch (level) {
-        TrackLikeLevel.none => _tr(context, 'like.liked', 'Liked'),
+        TrackLikeLevel.none => _tr(
+          context,
+          'like.likeAction',
+          'Like · Right-click for levels',
+        ),
         TrackLikeLevel.liked => _tr(context, 'like.liked', 'Liked'),
         TrackLikeLevel.onRepeat => _tr(context, 'like.onRepeat', 'On repeat'),
         TrackLikeLevel.masterpiece => _tr(
@@ -103,9 +107,26 @@ class TrackLikeButton extends StatelessWidget {
     }
   }
 
-  void _handleTap(BuildContext context) {
+  TrackLikeLevel _resolveLiveLevel(BuildContext context) {
+    if (onLevelChanged != null) return track.likeLevel;
+    try {
+      return context.select<TrackBloc, TrackLikeLevel>((bloc) {
+        final state = bloc.state;
+        if (state is TrackLoaded) {
+          for (final t in state.tracks) {
+            if (t.id == track.id) return t.likeLevel;
+          }
+        }
+        return track.likeLevel;
+      });
+    } on Object {
+      return track.likeLevel;
+    }
+  }
+
+  void _handleTap(BuildContext context, TrackLikeLevel currentLevel) {
     HapticFeedback.lightImpact();
-    final next = track.likeLevel == TrackLikeLevel.none
+    final next = currentLevel == TrackLikeLevel.none
         ? TrackLikeLevel.liked
         : TrackLikeLevel.none;
     _applyLevel(context, next);
@@ -124,15 +145,18 @@ class TrackLikeButton extends StatelessWidget {
     return const [];
   }
 
-  void _openMenu(BuildContext context) {
+  void _openMenu(BuildContext context, TrackLikeLevel currentLevel) {
     HapticFeedback.mediumImpact();
     final playlists = _resolvePlaylists(context);
+    final liveTrack = currentLevel == track.likeLevel
+        ? track
+        : track.copyWith(likeLevel: currentLevel);
     AdaptivePresentation.showPopover<void>(
       context,
       width: 340,
       maxHeight: 480,
       builder: (sheetCtx) => _TrackLikeMenu(
-        track: track,
+        track: liveTrack,
         playlists: playlists,
         onSelectLevel: (level) {
           Navigator.of(sheetCtx).pop();
@@ -211,26 +235,29 @@ class TrackLikeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final level = track.likeLevel;
+    final level = _resolveLiveLevel(context);
     return Tooltip(
       message: _tooltipFor(context, level),
-      child: GestureDetector(
-        key: ValueKey('track-like-button-${track.id}'),
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _handleTap(context),
-        onLongPress: () => _openMenu(context),
-        onSecondaryTap: () => _openMenu(context),
-        child: SizedBox(
-          width: 32,
-          height: 32,
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 160),
-              child: Icon(
-                _iconFor(level),
-                key: ValueKey(level),
-                size: iconSize,
-                color: _colorFor(level),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: ValueKey('track-like-button-${track.id}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _handleTap(context, level),
+          onLongPress: () => _openMenu(context, level),
+          onSecondaryTap: () => _openMenu(context, level),
+          child: SizedBox(
+            width: 32,
+            height: 32,
+            child: Center(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 160),
+                child: Icon(
+                  _iconFor(level),
+                  key: ValueKey(level),
+                  size: iconSize,
+                  color: _colorFor(level),
+                ),
               ),
             ),
           ),

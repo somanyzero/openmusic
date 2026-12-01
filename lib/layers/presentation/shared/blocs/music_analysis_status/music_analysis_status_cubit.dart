@@ -74,35 +74,47 @@ class MusicAnalysisStatusCubit extends Cubit<MusicAnalysisStatusState> {
   }
 
   void initialize() {
-    _cloudSubscription ??= _cloudStatusChanges?.listen((statuses) {
-      if (isClosed) return;
-      emit(
-        state.copyWith(
-          cloudStatuses: statuses,
-          pendingCount: _computePendingCount(state.activeTasks, statuses),
-        ),
-      );
-    });
+    _cloudSubscription ??= _cloudStatusChanges?.listen(
+      (statuses) {
+        if (isClosed) return;
+        emit(
+          state.copyWith(
+            cloudStatuses: statuses,
+            pendingCount: _computePendingCount(state.activeTasks, statuses),
+          ),
+        );
+      },
+      onError: (Object _, StackTrace _) {},
+    );
     _loadAnalyzed();
     _emotionsSubscription ??= _emotions.watchChanges().listen(
       (_) => _loadAnalyzed(),
+      onError: (Object _, StackTrace _) {},
     );
-    _tasksSubscription ??= _tasks.watchAll().listen((items) {
-      if (isClosed) return;
-      final active = {for (final task in items) task.trackId: task};
-      emit(
-        state.copyWith(
-          activeTasks: active,
-          pendingCount: _computePendingCount(active, state.cloudStatuses),
-        ),
-      );
-    });
+    _tasksSubscription ??= _tasks.watchAll().listen(
+      (items) {
+        if (isClosed) return;
+        final active = {for (final task in items) task.trackId: task};
+        emit(
+          state.copyWith(
+            activeTasks: active,
+            pendingCount: _computePendingCount(active, state.cloudStatuses),
+          ),
+        );
+      },
+      onError: (Object _, StackTrace _) {},
+    );
   }
 
   Future<void> _loadAnalyzed() async {
-    final ids = await _emotions.getAnalyzedTrackIds();
     if (isClosed) return;
-    emit(state.copyWith(analyzedTracks: ids));
+    try {
+      final ids = await _emotions.getAnalyzedTrackIds();
+      if (isClosed) return;
+      emit(state.copyWith(analyzedTracks: ids));
+    } catch (_) {
+      // Ignore closed-DB errors during workspace switch teardown.
+    }
   }
 
   @override

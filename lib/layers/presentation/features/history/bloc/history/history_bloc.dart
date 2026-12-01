@@ -27,7 +27,12 @@ class HistoryBloc extends Bloc<HistoryEvent, HistoryState> {
     // Plays arriving through sync (`history.append`) update Recently played.
     _changes = historyChanges
         ?.skip(1)
-        .listen((_) => add(const RefreshHistoryEvent(quiet: true)));
+        .listen(
+          (_) {
+            if (!isClosed) add(const RefreshHistoryEvent(quiet: true));
+          },
+          onError: (Object _, StackTrace _) {},
+        );
   }
 
   StreamSubscription<void>? _changes;

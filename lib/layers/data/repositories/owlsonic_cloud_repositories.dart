@@ -203,8 +203,9 @@ class OwlSonicAuthRepository implements CloudAuthRepository {
 }
 
 class OwlSonicAccountRepository implements CloudAccountRepository {
-  OwlSonicAccountRepository(this._client);
+  OwlSonicAccountRepository(this._client, {this.onAccountDeleted});
   final OwlSonicApiClient _client;
+  final void Function()? onAccountDeleted;
 
   @override
   Future<CloudUser> me() async =>
@@ -233,6 +234,7 @@ class OwlSonicAccountRepository implements CloudAccountRepository {
     final status = response is Map && response['status'] is String
         ? response['status'] as String
         : 'deletion_pending';
+    onAccountDeleted?.call();
     await _client.session.signOut();
     return status;
   }

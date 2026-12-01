@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:async';
 
+import 'package:uuid/uuid.dart';
+
 import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/core/services/track_source_resolver.dart';
 import 'package:owlsonic/core/telemetry/analytics_tracker.dart';
@@ -115,16 +117,30 @@ class AddTrackUseCase {
     final collection = resolved.collection;
     if (collection != null && addedTracks.isNotEmpty) {
       try {
-        final candidate = Playlist(
-          id: collection.id,
-          name: collection.name,
-          trackIds: addedTracks.map((track) => track.id).toList(),
-          createdAt: DateTime.now(),
-          description: collection.description,
-          imageUrl: collection.imageUrl,
+        Playlist? existing = await playlistRepository.getPlaylistById(
+          collection.id,
         );
-        final existing = await playlistRepository.getPlaylistById(candidate.id);
         if (existing == null) {
+          final targetName = collection.name.trim().toLowerCase();
+          final summaries = await playlistRepository
+              .watchPlaylistSummaries()
+              .first;
+          for (final item in summaries) {
+            if (item.name.trim().toLowerCase() == targetName) {
+              existing = await playlistRepository.getPlaylistById(item.id);
+              break;
+            }
+          }
+        }
+        if (existing == null) {
+          final candidate = Playlist(
+            id: const Uuid().v7(),
+            name: collection.name,
+            trackIds: addedTracks.map((track) => track.id).toList(),
+            createdAt: DateTime.now(),
+            description: collection.description,
+            imageUrl: collection.imageUrl,
+          );
           await playlistRepository.createPlaylist(candidate);
           playlist = candidate;
         } else {

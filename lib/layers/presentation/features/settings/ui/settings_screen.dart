@@ -19,6 +19,7 @@ import 'package:owlsonic/layers/presentation/shared/blocs/music_analysis_status/
 import 'package:owlsonic/layers/presentation/features/account/bloc/cloud_session_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/history/bloc/history/history_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/statistic/bloc/statistic/statistic_bloc.dart';
+import 'package:owlsonic/layers/presentation/features/settings/ui/diagnostics_screen.dart';
 import 'package:owlsonic/layers/presentation/features/telemetry/bloc/telemetry/telemetry_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization.dart';
@@ -888,6 +889,25 @@ class _AppSection extends StatelessWidget {
                 onChanged: telemetry.analyticsAvailable && !telemetry.isUpdating
                     ? context.read<TelemetryCubit>().setAnalyticsConsent
                     : null,
+              ),
+            ),
+            const Divider(height: 1, thickness: 1, color: AppColors.border),
+            GestureDetector(
+              key: const ValueKey('settings-diagnostics'),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const DiagnosticsScreen(),
+                ),
+              ),
+              behavior: HitTestBehavior.opaque,
+              child: _AppRow(
+                label: context.tr('diagnostics.title'),
+                subtitle: context.tr('diagnostics.settingsSubtitle'),
+                trailing: const Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: AppColors.textSub,
+                ),
               ),
             ),
             const Divider(height: 1, thickness: 1, color: AppColors.border),

@@ -129,19 +129,21 @@ class HomeFeedCubit extends Cubit<HomeFeedState> {
       if (page == null || isClosed || !work.isCurrent) return;
       final latest = state;
       if (latest is! HomeFeedLoaded) return;
+      final latestSection = latest.section(id);
+      if (latestSection == null) return;
       final shown = {
-        for (final i in latest.section(id)!.items) '${i.kind.name}:${i.id}',
+        for (final i in latestSection.items) '${i.kind.name}:${i.id}',
       };
       final merged = HomeSection(
         id: id,
-        status: latest.section(id)!.status,
+        status: latestSection.status,
         items: [
-          ...latest.section(id)!.items,
+          ...latestSection.items,
           for (final i in page.items)
             if (!shown.contains('${i.kind.name}:${i.id}')) i,
         ],
         nextCursor: page.nextCursor,
-        chart: page.chart ?? latest.section(id)!.chart,
+        chart: page.chart ?? latestSection.chart,
       );
       emit(
         HomeFeedLoaded(

@@ -51,7 +51,23 @@ import 'package:owlsonic/layers/presentation/features/account/ui/verify_email_sc
 import 'package:owlsonic/layers/presentation/features/wave/ui/wave_screen.dart';
 
 class AppRouter {
-  static final GoRouter router = GoRouter(
+  static GoRouter _router = _buildRouter();
+  static GoRouter get router => _router;
+
+  /// Creates a fresh [GoRouter] starting at Home for a newly mounted account
+  /// workspace, avoiding stale Navigator GlobalKey reuse across rebuilds.
+  static GoRouter reset() {
+    final previous = _router;
+    _router = _buildRouter();
+    Future<void>.delayed(Duration.zero, () {
+      try {
+        previous.dispose();
+      } catch (_) {}
+    });
+    return _router;
+  }
+
+  static GoRouter _buildRouter() => GoRouter(
     initialLocation: '/${AppRouterNames.home}',
     routes: [
       ShellRoute(
@@ -104,8 +120,9 @@ class AppRouter {
             pageBuilder: (context, state) {
               final playlistId = state.pathParameters['id'] ?? '';
               return FadeSlideTransitionPage<void>(
-                key: state.pageKey,
+                key: ValueKey('playlist-$playlistId-${state.pageKey.value}'),
                 child: BlocProvider(
+                  key: ValueKey('playlist-bloc-$playlistId'),
                   create: (_) =>
                       getIt<PlaylistDetailBloc>()
                         ..add(PlaylistDetailLoad(playlistId)),
@@ -120,8 +137,9 @@ class AppRouter {
             pageBuilder: (context, state) {
               final artistId = state.pathParameters['id'] ?? '';
               return FadeSlideTransitionPage<void>(
-                key: state.pageKey,
+                key: ValueKey('artist-$artistId-${state.pageKey.value}'),
                 child: BlocProvider(
+                  key: ValueKey('artist-bloc-$artistId'),
                   create: (_) =>
                       getIt<ArtistDetailBloc>()
                         ..add(ArtistDetailLoad(artistId)),

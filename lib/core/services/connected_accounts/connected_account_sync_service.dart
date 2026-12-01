@@ -221,9 +221,16 @@ class ConnectedAccountSyncService {
   }
 
   Future<void> _reloadStateForCurrentOwner() async {
+    if (_disposed) return;
     final owner = _ownerKey;
     _hydrationPaused = _prefs.getBool(_pausedPrefKey(owner)) ?? false;
-    final counts = await _store.countsByProvider(ownerKey: owner);
+    final Map<String, ({int completed, int failed, int queued})> counts;
+    try {
+      counts = await _store.countsByProvider(ownerKey: owner);
+    } catch (_) {
+      return;
+    }
+    if (_disposed) return;
     final next = <ConnectedMusicProvider, ConnectedServiceViewState>{};
 
     for (final p in ConnectedMusicProvider.values) {

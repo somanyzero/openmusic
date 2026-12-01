@@ -50,14 +50,52 @@ class CloudPlaybackSourceSelector {
     CloudAudioCache? audioCache,
     bool Function()? cacheStreamed,
   }) : _playbackUrls = playbackUrls,
-       _fileExists = fileExists ?? ((path) => File(path).exists()),
+       _fileExistsOverride = fileExists,
        _audioCache = audioCache,
        _cacheStreamed = cacheStreamed ?? (() => true);
 
   final SignedUrlCache _playbackUrls;
-  final Future<bool> Function(String path) _fileExists;
+  final Future<bool> Function(String path)? _fileExistsOverride;
+  Future<bool> Function(String path) get _fileExists =>
+      _fileExistsOverride ?? ((path) => File(path).exists());
   final CloudAudioCache? _audioCache;
   final bool Function() _cacheStreamed;
+  final Set<String> _scheduledCache = <String>{};
+
+  /// Returns an already-available local or cached file path without hitting
+  /// the network, or null if the track must be streamed remotely.
+  Future<String?> resolveLocalPath({
+    String? localPath,
+    String? cachedPath,
+    String? cloudTrackId,
+  }) async {
+    if (localPath != null && await _fileExists(localPath)) {
+      return localPath;
+    }
+    final cached =
+        cachedPath ??
+        (cloudTrackId == null ? null : await _audioCache?.lookup(cloudTrackId));
+    if (cached != null && await _fileExists(cached)) {
+      return cached;
+    }
+    return null;
+  }
+
+  /// Warms the signed playback URL for [cloudTrackId] in the background so
+  /// skipping to the next track starts with 0ms backend wait.
+  void prewarm(String cloudTrackId, {String? localPath}) {
+    if (_playbackUrls.peek(cloudTrackId) != null) return;
+    unawaited(() async {
+      try {
+        final local = await resolveLocalPath(
+          localPath: localPath,
+          cloudTrackId: cloudTrackId,
+        );
+        if (local != null) return;
+        await _playbackUrls.get(cloudTrackId);
+      } catch (_) {}
+    }());
+  }
 
   Future<PlaybackSource> resolve({
     String? localPath,
@@ -90,8 +128,15 @@ class CloudPlaybackSourceSelector {
       throw PlaybackUnavailable('cloud_unavailable', error);
     }
     final audioCache = _audioCache;
-    if (audioCache != null && _cacheStreamed()) {
-      unawaited(audioCache.cache(cloudTrackId));
+    if (audioCache != null &&
+        _cacheStreamed() &&
+        _scheduledCache.add(cloudTrackId)) {
+      // Defer background caching briefly so the player's initial audio buffer
+      // gets 100% of the connection bandwidth for fast start-of-playback.
+      Timer(const Duration(milliseconds: 2500), () {
+        _scheduledCache.remove(cloudTrackId);
+        unawaited(audioCache.cache(cloudTrackId));
+      });
     }
     return RemotePlaybackSource(signed.url);
   }

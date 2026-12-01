@@ -19,6 +19,7 @@ class AppBootstrap with WidgetsBindingObserver {
   final Future<void> Function()? recoverCheckpointOverride;
   final Future<void> Function()? startWorkersOverride;
   bool _observingLifecycle = false;
+  bool _stopped = false;
   Future<void>? _deferredStartup;
 
   AppBootstrap(
@@ -29,6 +30,7 @@ class AppBootstrap with WidgetsBindingObserver {
   });
 
   Future<void> run() async {
+    if (_stopped) return;
     if (!_observingLifecycle) {
       WidgetsBinding.instance.addObserver(this);
       _observingLifecycle = true;
@@ -40,15 +42,18 @@ class AppBootstrap with WidgetsBindingObserver {
   Future<void> startDeferred() => _deferredStartup ??= _runDeferredStartup();
 
   Future<void> _runDeferredStartup() async {
+    if (_stopped) return;
     await _runDeferredStep(
       'cleanup',
       cleanupPendingOverride ?? getIt<TrackRemovalRepository>().cleanupPending,
     );
+    if (_stopped) return;
     await _runDeferredStep(
       'listening_recovery',
       recoverCheckpointOverride ??
           getIt<RecoverListeningCheckpointUseCase>().call,
     );
+    if (_stopped) return;
     await _initWorkers();
   }
 
@@ -78,6 +83,7 @@ class AppBootstrap with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_stopped) return;
     if (state == AppLifecycleState.detached) unawaited(stop());
     // Resume → delta sync; background → no polling. `inactive` (e.g. a
     // desktop window losing focus) is ignored to avoid needless syncs.
@@ -92,6 +98,7 @@ class AppBootstrap with WidgetsBindingObserver {
   }
 
   Future<void> _initWorkers() async {
+    if (_stopped) return;
     final override = startWorkersOverride;
     if (override != null) {
       await override();
@@ -105,6 +112,7 @@ class AppBootstrap with WidgetsBindingObserver {
           )
           .catchError((Object _) => 0);
     }
+    if (_stopped) return;
     unawaited(getIt<DownloadWorker>().startProcessing());
     unawaited(getIt<LyricsResolutionWorker>().start());
     // Cached library is already on screen; sync updates it progressively.
@@ -122,6 +130,7 @@ class AppBootstrap with WidgetsBindingObserver {
   }
 
   Future<void> stop() async {
+    _stopped = true;
     if (_observingLifecycle) {
       WidgetsBinding.instance.removeObserver(this);
       _observingLifecycle = false;

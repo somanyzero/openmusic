@@ -155,6 +155,7 @@ class CloudSyncCoordinator {
     this.autoRetryBaseDelay,
     Stream<void>? networkChanges,
     this.pageSize,
+    this.isolatedAccountId,
   }) : _session = session,
        _analytics = analytics,
        _configured = configured,
@@ -178,6 +179,7 @@ class CloudSyncCoordinator {
   final AnalyticsTracker _analytics;
   int? _reportedFailureEpoch;
   final bool _configured;
+  final String? isolatedAccountId;
   final CloudAccountRepository _account;
   final CloudSyncRepository _remote;
   final CloudLocalStore _local;
@@ -350,6 +352,10 @@ class CloudSyncCoordinator {
           // and cursor after the purge; let it finish first.
           final running = _running;
           if (running != null) await running.catchError((_) {});
+          // In per-account SQLite mode, AccountWorkspaceController closes this
+          // database and switches to owlsonic_guest.sqlite; keep this account's
+          // cached rows and sync cursor intact on disk for instant re-entry.
+          if (isolatedAccountId != null) return;
           // Signed in again meanwhile (or superseded by a newer epoch):
           // _ensureOwner purges the old account if needed.
           if (_session.epoch != signOutEpoch || _session.isSignedIn) return;
@@ -488,7 +494,11 @@ class CloudSyncCoordinator {
       _cancelAutoRetry();
       _reportedFailureEpoch = null;
       _current = CloudSyncStatus(lastSyncedAt: DateTime.now().toUtc());
-      _status.add(_current);
+      if (!_status.isClosed) _status.add(_current);
+      AppLogger.event(
+        'sync.completed',
+        message: 'Cloud sync pass completed',
+      );
     } on SyncEventRejected catch (rejected) {
       // The page was not applied and the cursor did not move.
       _emit(CloudSyncPhase.failed, code: 'sync_event_rejected');
@@ -623,6 +633,11 @@ class CloudSyncCoordinator {
     if (known != null && _accountEpoch == epoch) return known;
     final me = await _account.me();
     if (!_session.isCurrent(epoch)) return null;
+    if (isolatedAccountId != null && me.id != isolatedAccountId) {
+      // Session belongs to a different account; AccountWorkspaceController
+      // is switching to that account's own SQLite file. Never touch this DB.
+      return null;
+    }
     final trailingPurge = _purging;
     if (trailingPurge != null) {
       await trailingPurge.catchError((_) {});
@@ -748,7 +763,13 @@ class CloudSyncCoordinator {
     _cancelAutoRetry();
     await _networkSubscription?.cancel();
     await _authSubscription?.cancel();
-    await _status.close();
+    final running = _running;
+    if (running != null) {
+      await running
+          .catchError((Object _) {})
+          .timeout(const Duration(milliseconds: 400), onTimeout: () {});
+    }
+    if (!_status.isClosed) await _status.close();
   }
 }
 

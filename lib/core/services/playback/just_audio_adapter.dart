@@ -210,8 +210,28 @@ class JustAudioAdapter implements PlaybackAdapter {
     }
   }
 
+  List<ResolvedPlayable> _lastItems = const [];
+
   @override
-  Future<void> play() => _service.play();
+  Future<void> play() {
+    _prewarmNextCloudTrack();
+    return _service.play();
+  }
+
+  void _prewarmNextCloudTrack() {
+    final selector = _service.cloudPlayback;
+    if (selector == null || _lastItems.isEmpty) return;
+    final currentIdx = _player.currentIndex;
+    if (currentIdx == null) return;
+    final nextIdx = currentIdx + 1;
+    if (nextIdx >= 0 && nextIdx < _lastItems.length) {
+      final next = _lastItems[nextIdx];
+      if (next.kind == PlayableKind.cloudLazy && next.cloudTrackId != null) {
+        selector.prewarm(next.cloudTrackId!, localPath: next.localPath);
+      }
+    }
+  }
+
   @override
   Future<void> pause() => _service.pause();
   @override
@@ -238,7 +258,9 @@ class JustAudioAdapter implements PlaybackAdapter {
     int index = 0,
     Duration initialPosition = Duration.zero,
   }) async {
+    _lastItems = List<ResolvedPlayable>.of(items, growable: false);
     await _ensureProviderProxy(items);
+    String? activeDirectFilePath;
     if (index >= 0 && index < items.length) {
       final active = items[index];
       if (active.kind == PlayableKind.providerStream &&
@@ -249,10 +271,28 @@ class JustAudioAdapter implements PlaybackAdapter {
           final cache = _providerStreamCache ?? ProviderStreamCache.shared;
           await cache.acquire(resolver, ref.providerTrackId);
         }
+      } else if (active.kind == PlayableKind.cloudLazy &&
+          active.cloudTrackId != null) {
+        final selector = _service.cloudPlayback;
+        if (selector != null) {
+          activeDirectFilePath = await selector.resolveLocalPath(
+            localPath: active.localPath,
+            cloudTrackId: active.cloudTrackId,
+          );
+        }
       }
     }
+    final sources = List<AudioSource>.generate(items.length, (i) {
+      if (i == index && activeDirectFilePath != null) {
+        return AudioSource.file(
+          activeDirectFilePath,
+          tag: items[i].track.toMediaItem(),
+        );
+      }
+      return _toSource(items[i]);
+    }, growable: false);
     await _service.setSources(
-      items.map(_toSource).toList(),
+      sources,
       index: index,
       initialPosition: initialPosition,
     );

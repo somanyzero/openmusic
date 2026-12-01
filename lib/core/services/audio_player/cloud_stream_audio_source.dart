@@ -33,7 +33,8 @@ class CloudStreamAudioSource extends StreamAudioSource {
   /// network fail instead of hanging playback.
   static final HttpClient _sharedHttp = HttpClient()
     ..connectionTimeout = const Duration(seconds: 15)
-    ..idleTimeout = const Duration(seconds: 15);
+    ..idleTimeout = const Duration(minutes: 2)
+    ..maxConnectionsPerHost = 6;
 
   /// Longest wait for the response headers after connecting. The body is not
   /// time-limited: the player legitimately pauses reading it.

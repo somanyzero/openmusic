@@ -90,9 +90,15 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
     'music_import_completed',
     'music_import_failed',
     'first_playback_started',
+    'playback_started',
+    'playback_failed',
     'wave_started',
+    'wave_empty',
+    'wave_failed',
     'offline_download_completed',
+    'sync_completed',
     'sync_failed',
+    'workspace_switched',
   };
   static const sources = {
     'local',
@@ -100,9 +106,11 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
     'soundcloud',
     'spotify',
     'cloud',
+    'shared',
     'other',
   };
   static const modes = {'default', 'mood', 'track', 'artist'};
+  static const mixModes = {'myLibrary', 'balanced', 'discover'};
   static const categories = {
     'network',
     'server',
@@ -185,6 +193,9 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
                 'source_category',
                 'error_category',
                 'wave_mode',
+                'mix_mode',
+                'duration_ms',
+                'item_count',
               }.contains(key),
             );
             return event;
@@ -233,18 +244,44 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
     final source = properties?['source_category'];
     if (source is String &&
         sources.contains(source) &&
-        (name == 'music_import_completed' || name == 'music_import_failed')) {
+        (name == 'music_import_completed' ||
+            name == 'music_import_failed' ||
+            name == 'playback_started' ||
+            name == 'playback_failed')) {
       safe['source_category'] = source;
     }
     final category = properties?['error_category'];
     if (category is String &&
         categories.contains(category) &&
-        (name == 'music_import_failed' || name == 'sync_failed')) {
+        (name == 'music_import_failed' ||
+            name == 'sync_failed' ||
+            name == 'playback_failed' ||
+            name == 'wave_failed')) {
       safe['error_category'] = category;
     }
     final mode = properties?['wave_mode'];
-    if (name == 'wave_started' && mode is String && modes.contains(mode)) {
+    if ((name == 'wave_started' ||
+            name == 'wave_failed' ||
+            name == 'wave_empty') &&
+        mode is String &&
+        modes.contains(mode)) {
       safe['wave_mode'] = mode;
+    }
+    final mix = properties?['mix_mode'];
+    if ((name == 'wave_started' ||
+            name == 'wave_failed' ||
+            name == 'wave_empty') &&
+        mix is String &&
+        mixModes.contains(mix)) {
+      safe['mix_mode'] = mix;
+    }
+    final durationMs = properties?['duration_ms'];
+    if (durationMs is int && durationMs >= 0 && durationMs <= 600000) {
+      safe['duration_ms'] = durationMs;
+    }
+    final itemCount = properties?['item_count'];
+    if (itemCount is int && itemCount >= 0 && itemCount <= 100000) {
+      safe['item_count'] = itemCount;
     }
     if (name == 'first_playback_started') {
       if (_firstPlayback) return Future.value();

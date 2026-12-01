@@ -120,6 +120,19 @@ class CloudOfflineLibrary {
   Future<void> _serial = Future.value();
   int _generation = 0;
   CancelToken? _cancel;
+  bool _disposed = false;
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _generation++;
+    _cancel?.cancel('workspace_disposed');
+    _cancel = null;
+    await _serial
+        .catchError((Object _) {})
+        .timeout(const Duration(milliseconds: 400), onTimeout: () {});
+    progress.dispose();
+  }
 
   Directory get _folder =>
       Directory(p.join(_appDir, CloudLocalStore.offlineFolder));

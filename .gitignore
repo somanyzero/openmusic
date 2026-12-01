@@ -74,4 +74,5 @@ TESTING.md
 AGENTS.md
 /tool/live/
 /tool/uat/
+/config/production.local.json
 

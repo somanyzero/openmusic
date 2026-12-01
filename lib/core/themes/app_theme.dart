@@ -438,6 +438,26 @@ class AppTheme {
       progressIndicatorTheme: const ProgressIndicatorThemeData(
         color: AppColors.accent,
       ),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 450),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: AppColors.surface3,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: AppColors.borderAct),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x66000000),
+              blurRadius: 12,
+              offset: Offset(0, 4),
+            ),
+          ],
+        ),
+        textStyle: AppText.bodyXS.copyWith(
+          color: AppColors.text,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
 
       // Bottom nav
       navigationBarTheme: NavigationBarThemeData(

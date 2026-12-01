@@ -86,6 +86,16 @@ class CustomSnackBar {
     );
   }
 
+  static void dismissDesktop() {
+    final entry = _desktopEntry;
+    _desktopEntry = null;
+    if (entry != null && entry.mounted) {
+      try {
+        entry.remove();
+      } catch (_) {}
+    }
+  }
+
   static void _show(
     BuildContext context, {
     required String message,
@@ -97,9 +107,9 @@ class CustomSnackBar {
     Duration duration = const Duration(seconds: 3),
   }) {
     if (AppLayout.isDesktopPlatform) {
-      _desktopEntry?.remove();
-      _desktopEntry = null;
-      final overlay = Overlay.of(context, rootOverlay: true);
+      dismissDesktop();
+      final overlay = Overlay.maybeOf(context, rootOverlay: true);
+      if (overlay == null || !overlay.mounted) return;
       final entry = OverlayEntry(
         builder: (overlayContext) => Positioned(
           right: 24,
@@ -124,8 +134,12 @@ class CustomSnackBar {
       overlay.insert(entry);
       Future<void>.delayed(duration, () {
         if (identical(_desktopEntry, entry)) {
-          entry.remove();
           _desktopEntry = null;
+          if (entry.mounted) {
+            try {
+              entry.remove();
+            } catch (_) {}
+          }
         }
       });
       return;
