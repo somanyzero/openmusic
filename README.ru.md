@@ -70,7 +70,7 @@
 
 > Веб-версия намеренно не входит в текущий релиз.
 
-Готовые бета-сборки публикуются на странице [GitHub Releases](https://github.com/2TFD/openmusic/releases).
+Готовые бета-сборки публикуются на странице [GitHub Releases](https://github.com/somanyzero/openmusic/releases).
 
 ---
 
@@ -139,7 +139,7 @@ lib/
 ### Быстрый старт
 
 ```bash
-git clone https://github.com/2TFD/openmusic.git
+git clone https://github.com/somanyzero/openmusic.git
 cd openmusic
 
 cp .env.example .env

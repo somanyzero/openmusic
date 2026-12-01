@@ -70,7 +70,7 @@ OwlSonic is currently in **public beta (`v0.1.0`)**. All features live in a sing
 
 > Web is intentionally not part of the current release scope.
 
-Pre-built beta binaries will be published on the [GitHub Releases](https://github.com/2TFD/openmusic/releases) page.
+Pre-built beta binaries will be published on the [GitHub Releases](https://github.com/somanyzero/openmusic/releases) page.
 
 ---
 
@@ -139,7 +139,7 @@ lib/
 ### Quick Start
 
 ```bash
-git clone https://github.com/2TFD/openmusic.git
+git clone https://github.com/somanyzero/openmusic.git
 cd openmusic
 
 cp .env.example .env
