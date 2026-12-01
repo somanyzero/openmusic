@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'package:owlsonic/core/utils/app_logger.dart';
+import 'package:owlsonic/layers/data/datasources/lyrics/catalog_metadata_canonicalizer.dart';
 import 'package:owlsonic/layers/domain/entities/lyrics_resolution_state.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
@@ -7,7 +11,6 @@ import 'package:owlsonic/layers/domain/repositories/track_lyrics_repository.dart
 import 'package:owlsonic/layers/domain/repositories/track_repository.dart';
 import 'package:owlsonic/layers/domain/services/lyrics_content_hasher.dart';
 import 'lyrics_config.dart';
-import 'package:owlsonic/core/utils/app_logger.dart';
 
 class LyricsResolver {
   LyricsResolver({
@@ -15,11 +18,15 @@ class LyricsResolver {
     required TrackLyricsRepository lyrics,
     required List<LyricsProvider> providers,
     required LyricsConfig config,
+    CatalogMetadataCanonicalizer? canonicalizer,
+    Future<void> Function(TrackLyrics lyrics)? onLyricsResolved,
     DateTime Function()? now,
   }) : _tracks = tracks,
        _lyrics = lyrics,
        _providers = List.unmodifiable(providers),
        _config = config,
+       _canonicalizer = canonicalizer,
+       _onLyricsResolved = onLyricsResolved,
        _now = now ?? DateTime.now {
     if (_providers.isEmpty) throw ArgumentError.value(providers, 'providers');
   }
@@ -28,7 +35,87 @@ class LyricsResolver {
   final TrackLyricsRepository _lyrics;
   final List<LyricsProvider> _providers;
   final LyricsConfig _config;
+  final CatalogMetadataCanonicalizer? _canonicalizer;
+  final Future<void> Function(TrackLyrics lyrics)? _onLyricsResolved;
   final DateTime Function() _now;
+
+  final Map<String, TrackLyrics?> _transientCache = {};
+
+  /// Resolves lyrics in memory for virtual streaming tracks (Search, Discover,
+  /// Album preview) that do not have a row in `track_table`.
+  Future<TrackLyrics?> resolveTransient(
+    Track track, {
+    bool force = false,
+  }) async {
+    if (!force && _transientCache.containsKey(track.id)) {
+      return _transientCache[track.id];
+    }
+    final remoteProviders = _providers
+        .where(
+          (p) =>
+              p.source != LyricsSource.embedded &&
+              p.source != LyricsSource.sidecarLrc,
+        )
+        .toList(growable: false);
+    if (remoteProviders.isEmpty) return null;
+
+    final primaryReq = _request(track);
+    var outcome = await _probeProviders(remoteProviders, primaryReq);
+    if (outcome.found == null &&
+        outcome.instrumental == null &&
+        _canonicalizer != null) {
+      final canonicalReq = await _buildCanonicalRequest(primaryReq);
+      if (canonicalReq != null) {
+        outcome = await _probeProviders(remoteProviders, canonicalReq);
+      }
+    }
+
+    TrackLyrics? built;
+    final now = _now();
+    if (outcome.found != null && outcome.source != null) {
+      final found = outcome.found!;
+      final plainText = LyricsContentHasher.canonicalize(found.plainText);
+      if (plainText.isNotEmpty) {
+        built = TrackLyrics(
+          trackId: track.id,
+          source: outcome.source!,
+          sourceId: found.sourceId,
+          plainText: plainText,
+          syncedText: found.syncedText,
+          language: found.language,
+          contentHash: LyricsContentHasher.hash(plainText),
+          matchConfidence: found.matchConfidence,
+          matchedTitle: found.matchedTitle,
+          matchedArtist: found.matchedArtist,
+          matchedDurationMs: found.matchedDurationMs,
+          fetchedAt: now,
+          updatedAt: now,
+        );
+      }
+    } else if (outcome.instrumental != null && outcome.source != null) {
+      final inst = outcome.instrumental!;
+      built = TrackLyrics(
+        trackId: track.id,
+        source: outcome.source!,
+        sourceId: inst.sourceId,
+        plainText: '',
+        contentHash: LyricsContentHasher.hash(''),
+        isInstrumental: true,
+        matchConfidence: inst.matchConfidence,
+        matchedTitle: inst.matchedTitle,
+        matchedArtist: inst.matchedArtist,
+        matchedDurationMs: inst.matchedDurationMs,
+        fetchedAt: now,
+        updatedAt: now,
+      );
+    }
+
+    if (_transientCache.length >= 128) {
+      _transientCache.remove(_transientCache.keys.first);
+    }
+    _transientCache[track.id] = built;
+    return built;
+  }
 
   Future<LyricsResolutionState> resolve(
     String trackId, {
@@ -62,18 +149,157 @@ class LyricsResolver {
       ),
     );
 
+    final primaryRequest = _request(track);
+    var outcome = await _probeProviders(_providers, primaryRequest);
+
+    // Second pass with catalog-canonicalized metadata when uploader handles or
+    // noisy YouTube/SoundCloud titles prevented a match on the first pass.
+    if (outcome.found == null &&
+        outcome.instrumental == null &&
+        _canonicalizer != null) {
+      final canonicalReq = await _buildCanonicalRequest(primaryRequest);
+      if (canonicalReq != null) {
+        final remoteProviders = _providers
+            .where(
+              (p) =>
+                  p.source != LyricsSource.embedded &&
+                  p.source != LyricsSource.sidecarLrc,
+            )
+            .toList(growable: false);
+        if (remoteProviders.isNotEmpty) {
+          final secondOutcome = await _probeProviders(
+            remoteProviders,
+            canonicalReq,
+          );
+          if (secondOutcome.found != null ||
+              secondOutcome.instrumental != null) {
+            outcome = secondOutcome;
+          }
+        }
+      }
+    }
+
+    if (outcome.found != null && outcome.source != null) {
+      return _persistFound(
+        track,
+        outcome.source!,
+        outcome.found!,
+        attemptCount,
+        startedAt,
+      );
+    }
+    if (outcome.instrumental != null && outcome.source != null) {
+      return _persistInstrumental(
+        track,
+        outcome.source!,
+        outcome.instrumental!,
+        attemptCount,
+        startedAt,
+      );
+    }
+
+    if (outcome.ambiguous != null) {
+      return _saveState(
+        _state(
+          trackId: trackId,
+          status: LyricsResolutionStatus.ambiguous,
+          source: outcome.ambiguousSource,
+          metadataRevision: track.metadataRevision,
+          attemptCount: attemptCount,
+          lastAttemptAt: startedAt,
+          failureCode: 'ambiguous_match',
+        ),
+      );
+    }
+    if (outcome.temporaryFailure != null) {
+      final retryAt = _now().add(
+        outcome.temporaryFailure!.retryAfter ?? _config.defaultRetryDelay,
+      );
+      return _saveState(
+        _state(
+          trackId: trackId,
+          status: LyricsResolutionStatus.failed,
+          source: outcome.temporarySource,
+          metadataRevision: track.metadataRevision,
+          attemptCount: attemptCount,
+          lastAttemptAt: startedAt,
+          retryAt: retryAt,
+          failureCode: outcome.temporaryFailure!.code,
+        ),
+      );
+    }
+    if (outcome.permanentFailure != null) {
+      return _saveState(
+        _state(
+          trackId: trackId,
+          status: LyricsResolutionStatus.failed,
+          source: outcome.permanentSource,
+          metadataRevision: track.metadataRevision,
+          attemptCount: attemptCount,
+          lastAttemptAt: startedAt,
+          failureCode: outcome.permanentFailure!.code,
+        ),
+      );
+    }
+    return _saveState(
+      _state(
+        trackId: trackId,
+        status: LyricsResolutionStatus.notFound,
+        metadataRevision: track.metadataRevision,
+        attemptCount: attemptCount,
+        lastAttemptAt: startedAt,
+      ),
+    );
+  }
+
+  Future<LyricsRequest?> _buildCanonicalRequest(LyricsRequest original) async {
+    final canonical = await _canonicalizer?.resolve(
+      title: original.title,
+      artists: original.artists,
+      duration: original.duration,
+    );
+    if (canonical == null) return null;
+    final sameTitle =
+        canonical.title.trim().toLowerCase() ==
+        original.title.trim().toLowerCase();
+    final sameArtist = original.artists.any(
+      (a) => a.trim().toLowerCase() == canonical.artist.trim().toLowerCase(),
+    );
+    if (sameTitle && sameArtist) return null;
+    return LyricsRequest(
+      trackId: original.trackId,
+      title: canonical.title,
+      artists: [canonical.artist, ...original.artists],
+      album: canonical.album ?? original.album,
+      duration: original.duration,
+      source: original.source,
+    );
+  }
+
+  Future<_ProbeOutcome> _probeProviders(
+    List<LyricsProvider> providers,
+    LyricsRequest request,
+  ) async {
     LyricsProviderAmbiguous? ambiguous;
     LyricsSource? ambiguousSource;
     LyricsProviderTemporaryFailure? temporaryFailure;
     LyricsSource? temporarySource;
     LyricsProviderPermanentFailure? permanentFailure;
     LyricsSource? permanentSource;
-    final request = _request(track);
 
-    for (final provider in _providers) {
+    for (final provider in providers) {
       final LyricsProviderResult result;
       try {
         result = await provider.resolve(request);
+      } on ArgumentError catch (error) {
+        if (error.name == 'plainText') {
+          continue;
+        }
+        temporaryFailure = const LyricsProviderTemporaryFailure(
+          code: 'unexpected_provider_failure',
+        );
+        temporarySource = provider.source;
+        continue;
       } catch (error, stackTrace) {
         await AppLogger.captureException(
           error,
@@ -88,28 +314,25 @@ class LyricsResolver {
       }
       switch (result) {
         case LyricsProviderFound():
-          return _persistFound(
-            track,
-            provider.source,
-            result,
-            attemptCount,
-            startedAt,
-          );
+          final canonicalPlain = LyricsContentHasher.canonicalize(
+            result.plainText,
+          ).replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '').trim();
+          if (canonicalPlain.isEmpty) {
+            continue;
+          }
+          return _ProbeOutcome(found: result, source: provider.source);
         case LyricsProviderInstrumental():
-          return _persistInstrumental(
-            track,
-            provider.source,
-            result,
-            attemptCount,
-            startedAt,
-          );
+          return _ProbeOutcome(instrumental: result, source: provider.source);
         case LyricsProviderAmbiguous():
           ambiguous ??= result;
           ambiguousSource ??= provider.source;
         case LyricsProviderTemporaryFailure():
           temporaryFailure ??= result;
           temporarySource ??= provider.source;
-        case LyricsProviderPermanentFailure():
+        case LyricsProviderPermanentFailure(:final code):
+          if (code == 'embedded_lyrics_empty' || code == 'empty_lyrics') {
+            break;
+          }
           permanentFailure ??= result;
           permanentSource ??= provider.source;
         case LyricsProviderNotFound():
@@ -117,57 +340,13 @@ class LyricsResolver {
       }
     }
 
-    if (ambiguous != null) {
-      return _saveState(
-        _state(
-          trackId: trackId,
-          status: LyricsResolutionStatus.ambiguous,
-          source: ambiguousSource,
-          metadataRevision: track.metadataRevision,
-          attemptCount: attemptCount,
-          lastAttemptAt: startedAt,
-          failureCode: 'ambiguous_match',
-        ),
-      );
-    }
-    if (temporaryFailure != null) {
-      final retryAt = _now().add(
-        temporaryFailure.retryAfter ?? _config.defaultRetryDelay,
-      );
-      return _saveState(
-        _state(
-          trackId: trackId,
-          status: LyricsResolutionStatus.failed,
-          source: temporarySource,
-          metadataRevision: track.metadataRevision,
-          attemptCount: attemptCount,
-          lastAttemptAt: startedAt,
-          retryAt: retryAt,
-          failureCode: temporaryFailure.code,
-        ),
-      );
-    }
-    if (permanentFailure != null) {
-      return _saveState(
-        _state(
-          trackId: trackId,
-          status: LyricsResolutionStatus.failed,
-          source: permanentSource,
-          metadataRevision: track.metadataRevision,
-          attemptCount: attemptCount,
-          lastAttemptAt: startedAt,
-          failureCode: permanentFailure.code,
-        ),
-      );
-    }
-    return _saveState(
-      _state(
-        trackId: trackId,
-        status: LyricsResolutionStatus.notFound,
-        metadataRevision: track.metadataRevision,
-        attemptCount: attemptCount,
-        lastAttemptAt: startedAt,
-      ),
+    return _ProbeOutcome(
+      ambiguous: ambiguous,
+      ambiguousSource: ambiguousSource,
+      temporaryFailure: temporaryFailure,
+      temporarySource: temporarySource,
+      permanentFailure: permanentFailure,
+      permanentSource: permanentSource,
     );
   }
 
@@ -228,23 +407,25 @@ class LyricsResolver {
         ),
       );
     }
-    await _lyrics.save(
-      TrackLyrics(
-        trackId: track.id,
-        source: source,
-        sourceId: result.sourceId,
-        plainText: plainText,
-        syncedText: result.syncedText,
-        language: result.language,
-        contentHash: LyricsContentHasher.hash(plainText),
-        matchConfidence: result.matchConfidence,
-        matchedTitle: result.matchedTitle,
-        matchedArtist: result.matchedArtist,
-        matchedDurationMs: result.matchedDurationMs,
-        fetchedAt: now,
-        updatedAt: now,
-      ),
+    final saved = TrackLyrics(
+      trackId: track.id,
+      source: source,
+      sourceId: result.sourceId,
+      plainText: plainText,
+      syncedText: result.syncedText,
+      language: result.language,
+      contentHash: LyricsContentHasher.hash(plainText),
+      matchConfidence: result.matchConfidence,
+      matchedTitle: result.matchedTitle,
+      matchedArtist: result.matchedArtist,
+      matchedDurationMs: result.matchedDurationMs,
+      fetchedAt: now,
+      updatedAt: now,
     );
+    await _lyrics.save(saved);
+    if (_onLyricsResolved != null && source != LyricsSource.cloudCache) {
+      unawaited(_onLyricsResolved(saved));
+    }
     final state = await _saveState(
       _state(
         trackId: track.id,
@@ -266,22 +447,24 @@ class LyricsResolver {
     DateTime startedAt,
   ) async {
     final now = _now();
-    await _lyrics.save(
-      TrackLyrics(
-        trackId: track.id,
-        source: source,
-        sourceId: result.sourceId,
-        plainText: '',
-        contentHash: LyricsContentHasher.hash(''),
-        isInstrumental: true,
-        matchConfidence: result.matchConfidence,
-        matchedTitle: result.matchedTitle,
-        matchedArtist: result.matchedArtist,
-        matchedDurationMs: result.matchedDurationMs,
-        fetchedAt: now,
-        updatedAt: now,
-      ),
+    final saved = TrackLyrics(
+      trackId: track.id,
+      source: source,
+      sourceId: result.sourceId,
+      plainText: '',
+      contentHash: LyricsContentHasher.hash(''),
+      isInstrumental: true,
+      matchConfidence: result.matchConfidence,
+      matchedTitle: result.matchedTitle,
+      matchedArtist: result.matchedArtist,
+      matchedDurationMs: result.matchedDurationMs,
+      fetchedAt: now,
+      updatedAt: now,
     );
+    await _lyrics.save(saved);
+    if (_onLyricsResolved != null && source != LyricsSource.cloudCache) {
+      unawaited(_onLyricsResolved(saved));
+    }
     return _saveState(
       _state(
         trackId: track.id,
@@ -319,4 +502,28 @@ class LyricsResolver {
     await _lyrics.saveResolutionState(state);
     return state;
   }
+}
+
+class _ProbeOutcome {
+  const _ProbeOutcome({
+    this.found,
+    this.instrumental,
+    this.source,
+    this.ambiguous,
+    this.ambiguousSource,
+    this.temporaryFailure,
+    this.temporarySource,
+    this.permanentFailure,
+    this.permanentSource,
+  });
+
+  final LyricsProviderFound? found;
+  final LyricsProviderInstrumental? instrumental;
+  final LyricsSource? source;
+  final LyricsProviderAmbiguous? ambiguous;
+  final LyricsSource? ambiguousSource;
+  final LyricsProviderTemporaryFailure? temporaryFailure;
+  final LyricsSource? temporarySource;
+  final LyricsProviderPermanentFailure? permanentFailure;
+  final LyricsSource? permanentSource;
 }

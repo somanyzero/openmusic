@@ -279,6 +279,37 @@ class WaveSession extends Equatable {
     );
   }
 
+  /// Rebuilds a stored session. Everything is taken as saved: nothing is
+  /// regenerated and the id is kept.
+  factory WaveSession.restore({
+    required String id,
+    required WaveSource source,
+    required DateTime startedAt,
+    String? seedTrackId,
+    int? seedAudioRevision,
+    List<String> recentTrackIds = const [],
+    List<String> profileTrackIds = const [],
+    Set<String> cycleTrackIds = const {},
+    int generationCount = 0,
+  }) {
+    if (id.isEmpty) throw ArgumentError.value(id, 'id');
+    _validateRevision(seedAudioRevision);
+    if (generationCount < 0) {
+      throw ArgumentError.value(generationCount, 'generationCount');
+    }
+    return WaveSession._(
+      id: id,
+      source: source,
+      startedAt: startedAt,
+      seedTrackId: seedTrackId,
+      seedAudioRevision: seedAudioRevision,
+      recentTrackIds: recentTrackIds,
+      profileTrackIds: profileTrackIds,
+      cycleTrackIds: cycleTrackIds,
+      generationCount: generationCount,
+    );
+  }
+
   WaveSession._({
     required this.id,
     required this.source,

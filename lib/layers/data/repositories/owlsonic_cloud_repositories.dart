@@ -1,3 +1,4 @@
+import 'package:owlsonic/core/network/owlsonic/client_capabilities.dart';
 import 'package:owlsonic/core/network/owlsonic/installation_identity.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_client.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_exception.dart';
@@ -237,9 +238,110 @@ class OwlSonicAccountRepository implements CloudAccountRepository {
   }
 }
 
-class OwlSonicLibraryRepository implements CloudLibraryRepository {
+class OwlSonicLibraryRepository
+    implements CloudLibraryRepository, CloudProviderClaimRepository {
   OwlSonicLibraryRepository(this._client);
   final OwlSonicApiClient _client;
+  bool _claimProviderUnavailable = false;
+  bool _claimBatchUnavailable = false;
+
+  @override
+  Future<CloudLibraryItem?> claimProviderTrack({
+    required String trackId,
+    required String provider,
+    required String providerTrackId,
+    required String title,
+    String? artistName,
+    String? albumTitle,
+    int? year,
+  }) async {
+    if (_claimProviderUnavailable) return null;
+    try {
+      final json = await _client.postJson(
+        '/v1/library/claim-provider',
+        body: {
+          'track_id': trackId,
+          'provider': provider,
+          'provider_track_id': providerTrackId,
+          'title': title,
+          if (artistName != null && artistName.trim().isNotEmpty)
+            'artist_name': artistName.trim(),
+          if (albumTitle != null && albumTitle.trim().isNotEmpty)
+            'album_title': albumTitle.trim(),
+          'year': ?year,
+        },
+      );
+      if (json['status'] == 'claimed' && json['item'] is Map<String, Object?>) {
+        return OwlSonicJson.libraryItem(json['item']! as Map<String, Object?>);
+      }
+      return null;
+    } on OwlSonicApiException catch (error) {
+      if (error.statusCode == 404 || error.statusCode == 405) {
+        _claimProviderUnavailable = true;
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<Map<String, CloudLibraryItem>> claimBatch(
+    List<ProviderBatchClaimCandidate> items,
+  ) async {
+    if (items.isEmpty || _claimBatchUnavailable) return const {};
+    final claimed = <String, CloudLibraryItem>{};
+    const chunkSize = 400;
+    for (var offset = 0; offset < items.length; offset += chunkSize) {
+      final end = offset + chunkSize < items.length
+          ? offset + chunkSize
+          : items.length;
+      final slice = items.sublist(offset, end);
+      try {
+        final json = await _client.postJson(
+          '/v1/library/claim-batch',
+          body: {
+            'items': [
+              for (final c in slice)
+                {
+                  'client_ref': c.clientRef,
+                  'track_id': c.trackId,
+                  'provider': c.provider,
+                  'provider_track_id': c.providerTrackId,
+                  'title': c.title,
+                  if (c.artistName != null && c.artistName!.trim().isNotEmpty)
+                    'artist_name': c.artistName!.trim(),
+                  if (c.albumTitle != null && c.albumTitle!.trim().isNotEmpty)
+                    'album_title': c.albumTitle!.trim(),
+                  if (c.durationMs != null && c.durationMs! >= 1000)
+                    'duration_ms': c.durationMs,
+                  'year': ?c.year,
+                  'favorite': c.favorite,
+                },
+            ],
+          },
+        );
+        final rawClaimed = json['claimed'];
+        if (rawClaimed is List) {
+          for (final entry in rawClaimed) {
+            if (entry is Map) {
+              final ref = entry['client_ref']?.toString();
+              final itemJson = entry['item'];
+              if (ref != null && itemJson is Map<String, Object?>) {
+                claimed[ref] = OwlSonicJson.libraryItem(itemJson);
+              }
+            }
+          }
+        }
+      } on OwlSonicApiException catch (error) {
+        if (error.statusCode == 404 || error.statusCode == 405) {
+          _claimBatchUnavailable = true;
+          return claimed;
+        }
+        rethrow;
+      }
+    }
+    return claimed;
+  }
 
   @override
   Future<CloudPage<CloudLibraryItem>> list({
@@ -286,7 +388,14 @@ class OwlSonicLibraryRepository implements CloudLibraryRepository {
 }
 
 class OwlSonicPlaylistRepository implements CloudPlaylistRepository {
-  OwlSonicPlaylistRepository(this._client);
+  OwlSonicPlaylistRepository(
+    this._client, {
+    ClientCapabilities Function()? capabilities,
+  }) : _capabilities = capabilities ?? (() => const ClientCapabilities());
+
+  /// A playlist that holds an external item answers `409
+  /// CLIENT_UPGRADE_REQUIRED` to edits without the capability header.
+  final ClientCapabilities Function() _capabilities;
   final OwlSonicApiClient _client;
 
   @override
@@ -336,6 +445,7 @@ class OwlSonicPlaylistRepository implements CloudPlaylistRepository {
   }) async => OwlSonicJson.playlistItem(
     await _client.postJson(
       '/v1/playlists/${_seg(playlistId)}/items',
+      headers: _capabilities().headers,
       body: {'id': itemId, 'track_id': trackId, 'index': ?index},
     ),
   );
@@ -347,6 +457,7 @@ class OwlSonicPlaylistRepository implements CloudPlaylistRepository {
   ) async => OwlSonicJson.playlist(
     await _client.putJson(
       '/v1/playlists/${_seg(playlistId)}/items/order',
+      headers: _capabilities().headers,
       body: {'item_ids': itemIds},
     ),
   );
@@ -415,8 +526,14 @@ class OwlSonicDiscoverRepository implements CloudDiscoverRepository {
 }
 
 class OwlSonicSyncRepository implements CloudSyncRepository {
-  OwlSonicSyncRepository(this._client);
+  OwlSonicSyncRepository(
+    this._client, {
+    ClientCapabilities Function()? capabilities,
+  }) : _capabilities = capabilities ?? (() => const ClientCapabilities());
   final OwlSonicApiClient _client;
+
+  /// Evaluated per request: what the server advertises can change.
+  final ClientCapabilities Function() _capabilities;
 
   @override
   Future<SyncPage> pull({String? cursor, int? limit}) async =>
@@ -424,6 +541,7 @@ class OwlSonicSyncRepository implements CloudSyncRepository {
         await _client.getJson(
           '/v1/sync',
           query: {'cursor': cursor, 'limit': limit},
+          headers: _capabilities().headers,
         ),
       );
 }

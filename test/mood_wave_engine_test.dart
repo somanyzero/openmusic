@@ -195,7 +195,7 @@ void main() {
 
   group('candidate pool', () {
     test(
-      'radius filters and personal position has priority over model mood',
+      'personal position has priority over model mood and unplayable tracks are excluded',
       () async {
         final personal = _mood(
           'personal',
@@ -209,20 +209,21 @@ void main() {
             _mood('unplayable', modelValence: 0.01, playable: false),
             _mood('unavailable', modelValence: 0.01, available: false),
           ],
-          config: const MoodWaveConfig(batchSize: 5, maxRadiusExpansion: 0),
+          config: const MoodWaveConfig(batchSize: 5),
         );
 
         final batch = await engine.generate(session: _session(radius: 0.1));
 
-        expect(batch.tracks.map((track) => track.id), ['personal']);
-        expect(batch.candidates.single.position.valence, 0.02);
-        expect(batch.candidates.single.withinRequestedRadius, isTrue);
+        expect(batch.tracks.map((track) => track.id), ['personal', 'outside']);
+        expect(batch.candidates.first.position.valence, 0.02);
+        expect(batch.candidates.first.withinRequestedRadius, isTrue);
+        expect(batch.candidates.last.withinRequestedRadius, isFalse);
         expect(batch.eligibleTrackCount, 1);
       },
     );
 
     test(
-      'radius expands stepwise only until the batch can be filled',
+      'gaussian proximity ranks nearest tracks smoothly up to batch size',
       () async {
         final engine = _engine(
           moods: [
@@ -231,11 +232,7 @@ void main() {
             _mood('expanded', modelValence: 0.29),
             _mood('too-far', modelValence: 0.45),
           ],
-          config: const MoodWaveConfig(
-            batchSize: 3,
-            radiusExpansionStep: 0.1,
-            maxRadiusExpansion: 0.3,
-          ),
+          config: const MoodWaveConfig(batchSize: 3),
         );
 
         final batch = await engine.generate(session: _session(radius: 0.1));
@@ -245,7 +242,7 @@ void main() {
           'near',
           'expanded',
         ]);
-        expect(batch.effectiveRadius, closeTo(0.3, 1e-12));
+        expect(batch.effectiveRadius, closeTo(0.29, 1e-12));
         expect(batch.eligibleTrackCount, 1);
       },
     );
@@ -259,7 +256,7 @@ void main() {
       final batch =
           await _engine(
             moods: moods,
-            config: const MoodWaveConfig(batchSize: 10, maxRadiusExpansion: 0),
+            config: const MoodWaveConfig(batchSize: 10),
           ).generate(
             session: base,
             currentTrackId: 't0',
@@ -272,7 +269,7 @@ void main() {
     test('successive batches are unique inside the current cycle', () async {
       final engine = _engine(
         moods: [for (var i = 0; i < 5; i++) _mood('t$i')],
-        config: const MoodWaveConfig(batchSize: 2, maxRadiusExpansion: 0),
+        config: const MoodWaveConfig(batchSize: 2),
       );
       final first = await engine.generate(session: _session(radius: 0.5));
       final second = await engine.generate(session: first.session);
@@ -295,8 +292,7 @@ void main() {
       () async {
         final session = _session(radius: 0.1);
         final batch = await _engine(
-          moods: [_mood('outside', modelValence: 1)],
-          config: const MoodWaveConfig(maxRadiusExpansion: 0),
+          moods: [_mood('unplayable', modelValence: 0, playable: false)],
         ).generate(session: session);
 
         expect(batch.isEmpty, isTrue);
@@ -324,7 +320,7 @@ void main() {
             _temporal('same', const [1, 0]),
             _temporal('opposite', const [-1, 0]),
           ],
-          config: const MoodWaveConfig(batchSize: 2, maxRadiusExpansion: 0),
+          config: const MoodWaveConfig(batchSize: 2),
         );
         final batch = await engine.generate(
           session: _session(
@@ -348,7 +344,7 @@ void main() {
     );
 
     test(
-      'recent positive plays replace the initial seed audio profile',
+      'Stay preserves seed anchor while Explore leans toward recent plays',
       () async {
         final engine = _engine(
           moods: [_mood('seed'), _mood('played'), _mood('a'), _mood('b')],
@@ -358,17 +354,32 @@ void main() {
             _global('a', const [1, 0]),
             _global('b', const [0, 1]),
           ],
-          config: const MoodWaveConfig(batchSize: 2, maxRadiusExpansion: 0),
+          config: const MoodWaveConfig(batchSize: 2),
         );
-        final session = _session(
-          radius: 0.5,
+        final staySession = _session(
+          radius: 0.16,
           seedTrackId: 'seed',
         ).recordPlayed('played');
-        final batch = await engine.generate(session: session);
+        final stayBatch = await engine.generate(session: staySession);
+        expect(stayBatch.tracks.map((track) => track.id), ['a', 'b']);
 
-        expect(batch.tracks.map((track) => track.id), ['b', 'a']);
+        final exploreSession = staySession.copyWith(mode: MoodWaveMode.explore);
+        final exploreBatch = await engine.generate(session: exploreSession);
+        expect(exploreBatch.tracks.map((track) => track.id), ['b', 'a']);
       },
     );
+
+    test('pool-relative cosine normalization stretches anisotropic CLAP range', () {
+      final scaled = MoodWaveEngine.normalizeCosinePool(const {
+        'best': 0.97,
+        'good': 0.94,
+        'mid': 0.90,
+        'low': 0.85,
+      });
+      expect(scaled['best'], closeTo(1.0, 1e-9));
+      expect(scaled['low'], closeTo(0.0, 1e-9));
+      expect(scaled['good']!, greaterThan(scaled['mid']!));
+    });
 
     test(
       'missing global and temporal models falls back to mood only',

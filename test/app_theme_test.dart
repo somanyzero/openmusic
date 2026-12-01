@@ -22,6 +22,7 @@ class _BundledFigtree implements AssetManifest {
     for (final weight in _weights) ...[
       'google_fonts/Figtree-$weight.ttf',
       'google_fonts/Figtree-${weight == 'Regular' ? '' : weight}Italic.ttf',
+      'google_fonts/Outfit-$weight.ttf',
     ],
   ];
 
@@ -42,8 +43,8 @@ void main() {
   late AssetManifest? previousManifest;
 
   setUpAll(() {
-    // The theme asks google_fonts for Figtree. Tests must never reach the
-    // network for it, so fetching is off and the font is served locally.
+    // The theme asks google_fonts for Figtree and Outfit. Tests must never
+    // reach the network for them, so fetching is off and fonts are served locally.
     previousFetching = GoogleFonts.config.allowRuntimeFetching;
     previousManifest = google_fonts_base.assetManifest;
     GoogleFonts.config.allowRuntimeFetching = false;
@@ -73,6 +74,8 @@ void main() {
       expect(theme.colorScheme.surface, AppColors.surface);
       expect(theme.colorScheme.outline, AppColors.border);
       expect(theme.appBarTheme.elevation, 0);
+      expect(theme.appBarTheme.centerTitle, isFalse);
+      expect(theme.appBarTheme.titleTextStyle?.fontFamily, contains('Outfit'));
       expect(AppSpacing.pageMaxWidth, 760);
       expect(AppRadius.card, 24);
       expect(theme.textTheme.bodyMedium?.fontFamily, contains('Figtree'));

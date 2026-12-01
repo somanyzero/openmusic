@@ -31,3 +31,9 @@ abstract class AudioPlayerPort {
   Future<void> clearQueue();
   Future<void> dispose();
 }
+
+/// Optional capability of an [AudioPlayerPort]: reorder the queue in place.
+abstract interface class ReorderableQueuePort {
+  /// Moves the entry at [from] so it ends up at index [to].
+  Future<void> moveQueueItem(int from, int to);
+}

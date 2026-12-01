@@ -1,0 +1,13 @@
+{
+  "applied": true,
+  "progress": {
+    "client_updated_at": "<timestamp>",
+    "duration_ms": 200000,
+    "position_ms": 61000,
+    "ref": {
+      "id": "<uuid-5>",
+      "kind": "external"
+    },
+    "updated_at": "<timestamp>"
+  }
+}

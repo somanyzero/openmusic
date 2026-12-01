@@ -10,12 +10,16 @@ import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/core/services/cloud/cloud_offline_library.dart';
 import 'package:owlsonic/core/services/cloud/device_storage_mode_store.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
+import 'package:owlsonic/layers/domain/entities/playable_ref.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/entities/download_track_task.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
 import 'package:owlsonic/layers/domain/repositories/track_external_actions.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/download_status/download_status_cubit.dart';
+import 'package:owlsonic/layers/presentation/features/album/ui/album_screen.dart';
+import 'package:owlsonic/layers/presentation/features/artist_catalog/ui/artist_catalog_screen.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/sheets/add_to_playlist_sheet.dart';
@@ -28,15 +32,11 @@ Future<T?> _showTrackActions<T>(
   required WidgetBuilder builder,
 }) {
   if (AppLayout.isDesktopPlatform) {
-    return showDialog<T>(
-      context: context,
-      builder: (dialogContext) => Dialog(
-        backgroundColor: AppColors.surface,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: builder(dialogContext),
-        ),
-      ),
+    return AdaptivePresentation.showSurface<T>(
+      context,
+      maxWidth: 440,
+      maxHeight: 640,
+      builder: builder,
     );
   }
   return showModalBottomSheet<T>(
@@ -72,14 +72,37 @@ Future<void> showPlayerTrackActions(
 }) async {
   final externalActions = context.read<TrackExternalActions>();
   final sharePositionOrigin = _sharePositionOriginOf(context);
+  final isVirtual = isVirtualPlayableId(track.id);
+  final canOpenExternalUrl =
+      (track.source.type == SourceType.soundcloud ||
+          track.source.type == SourceType.youtube ||
+          track.source.type == SourceType.spotify) &&
+      track.source.originalUrl.trim().isNotEmpty;
+  final canShareLocalFile =
+      (track.source.type == SourceType.localFile ||
+          track.source.type == SourceType.owlsonic) &&
+      track.filePath != null &&
+      track.filePath!.trim().isNotEmpty;
+  final canOpenMedia =
+      track.source.media?.type == SourceType.youtube &&
+      (track.source.media?.url.trim().isNotEmpty ?? false);
 
   final action = AppLayout.isDesktopPlatform
       ? await _showDesktopActionMenu<_PlayerTrackAction>(context, [
           PopupMenuItem(
-            value: _PlayerTrackAction.startWave,
-            child: Text(context.tr('waveSession.startWave')),
+            value: _PlayerTrackAction.goToArtist,
+            child: Text(context.tr('artistCatalog.goToArtist')),
           ),
-          if (track.source.type != SourceType.unknown)
+          PopupMenuItem(
+            value: _PlayerTrackAction.goToAlbum,
+            child: Text(context.tr('album.goToAlbum')),
+          ),
+          if (!isVirtual)
+            PopupMenuItem(
+              value: _PlayerTrackAction.startWave,
+              child: Text(context.tr('waveSession.startWave')),
+            ),
+          if (canOpenExternalUrl || canShareLocalFile)
             PopupMenuItem(
               value: _PlayerTrackAction.openSource,
               child: Text(
@@ -93,7 +116,7 @@ Future<void> showPlayerTrackActions(
                 }),
               ),
             ),
-          if (track.source.media?.type == SourceType.youtube)
+          if (canOpenMedia)
             PopupMenuItem(
               value: _PlayerTrackAction.openMediaSource,
               child: Text(context.tr('player.openAudioInYouTube')),
@@ -103,6 +126,14 @@ Future<void> showPlayerTrackActions(
           context,
           builder: (sheetContext) => _PlayerTrackActionsSheet(
             track: track,
+            canStartWave: !isVirtual,
+            canOpenExternalUrl: canOpenExternalUrl,
+            canShareLocalFile: canShareLocalFile,
+            canOpenMedia: canOpenMedia,
+            onGoToArtist: () =>
+                Navigator.of(sheetContext).pop(_PlayerTrackAction.goToArtist),
+            onGoToAlbum: () =>
+                Navigator.of(sheetContext).pop(_PlayerTrackAction.goToAlbum),
             onStartWave: () =>
                 Navigator.of(sheetContext).pop(_PlayerTrackAction.startWave),
             onOpenSource: () =>
@@ -115,6 +146,10 @@ Future<void> showPlayerTrackActions(
   if (action == null || !context.mounted) return;
 
   switch (action) {
+    case _PlayerTrackAction.goToArtist:
+      openArtistForTrack(context, track);
+    case _PlayerTrackAction.goToAlbum:
+      openAlbumForTrack(context, track);
     case _PlayerTrackAction.startWave:
       if (onStartWave != null) {
         onStartWave(track);
@@ -175,17 +210,35 @@ Rect _sharePositionOriginOf(BuildContext context) {
   return Offset.zero & MediaQuery.sizeOf(context);
 }
 
-enum _PlayerTrackAction { startWave, openSource, openMediaSource }
+enum _PlayerTrackAction {
+  goToArtist,
+  goToAlbum,
+  startWave,
+  openSource,
+  openMediaSource,
+}
 
 class _PlayerTrackActionsSheet extends StatelessWidget {
   const _PlayerTrackActionsSheet({
     required this.track,
+    required this.canStartWave,
+    required this.canOpenExternalUrl,
+    required this.canShareLocalFile,
+    required this.canOpenMedia,
+    required this.onGoToArtist,
+    required this.onGoToAlbum,
     required this.onStartWave,
     required this.onOpenSource,
     required this.onOpenMediaSource,
   });
 
   final Track track;
+  final bool canStartWave;
+  final bool canOpenExternalUrl;
+  final bool canShareLocalFile;
+  final bool canOpenMedia;
+  final VoidCallback onGoToArtist;
+  final VoidCallback onGoToAlbum;
   final VoidCallback onStartWave;
   final VoidCallback onOpenSource;
   final VoidCallback onOpenMediaSource;
@@ -202,13 +255,22 @@ class _PlayerTrackActionsSheet extends StatelessWidget {
           const Divider(height: 1, color: AppColors.border),
           const SizedBox(height: 8),
           _SheetAction(
-            icon: Icons.waves_rounded,
-            label: context.tr('waveSession.startWave'),
-            onTap: onStartWave,
+            icon: Icons.person_outline_rounded,
+            label: context.tr('artistCatalog.goToArtist'),
+            onTap: onGoToArtist,
           ),
-          if (track.source.type == SourceType.soundcloud ||
-              track.source.type == SourceType.youtube ||
-              track.source.type == SourceType.spotify)
+          _SheetAction(
+            icon: Icons.album_outlined,
+            label: context.tr('album.goToAlbum'),
+            onTap: onGoToAlbum,
+          ),
+          if (canStartWave)
+            _SheetAction(
+              icon: Icons.waves_rounded,
+              label: context.tr('waveSession.startWave'),
+              onTap: onStartWave,
+            ),
+          if (canOpenExternalUrl)
             _SheetAction(
               icon: Icons.open_in_new_rounded,
               label: context.tr(switch (track.source.type) {
@@ -221,13 +283,13 @@ class _PlayerTrackActionsSheet extends StatelessWidget {
               }),
               onTap: onOpenSource,
             ),
-          if (track.source.media?.type == SourceType.youtube)
+          if (canOpenMedia)
             _SheetAction(
               icon: Icons.play_circle_outline_rounded,
               label: context.tr('player.openAudioInYouTube'),
               onTap: onOpenMediaSource,
             ),
-          if (track.source.type == SourceType.localFile)
+          if (canShareLocalFile)
             _SheetAction(
               icon: Icons.ios_share_rounded,
               label: context.tr('player.shareFile'),
@@ -261,6 +323,14 @@ Future<void> showTrackLibraryActions(
               child: Text(context.tr('selection.select')),
             ),
           PopupMenuItem(
+            value: _LibraryTrackAction.goToArtist,
+            child: Text(context.tr('artistCatalog.goToArtist')),
+          ),
+          PopupMenuItem(
+            value: _LibraryTrackAction.goToAlbum,
+            child: Text(context.tr('album.goToAlbum')),
+          ),
+          PopupMenuItem(
             value: _LibraryTrackAction.startWave,
             child: Text(context.tr('waveSession.startWave')),
           ),
@@ -287,6 +357,9 @@ Future<void> showTrackLibraryActions(
             onOfflineAction: offlineAction == null
                 ? null
                 : () => sheetContext.pop(offlineAction),
+            onGoToArtist: () =>
+                sheetContext.pop(_LibraryTrackAction.goToArtist),
+            onGoToAlbum: () => sheetContext.pop(_LibraryTrackAction.goToAlbum),
             onStartWave: () => sheetContext.pop(_LibraryTrackAction.startWave),
             onDelete: () => sheetContext.pop(_LibraryTrackAction.delete),
             onAddToPlaylist: () =>
@@ -296,6 +369,14 @@ Future<void> showTrackLibraryActions(
   if (action == null || !context.mounted) return;
   if (action == _LibraryTrackAction.select) {
     onSelect?.call();
+    return;
+  }
+  if (action == _LibraryTrackAction.goToArtist) {
+    openArtistForTrack(context, track);
+    return;
+  }
+  if (action == _LibraryTrackAction.goToAlbum) {
+    openAlbumForTrack(context, track);
     return;
   }
   if (action == _LibraryTrackAction.startWave) {
@@ -522,6 +603,8 @@ class _DownloadFailureSheet extends StatelessWidget {
 
 enum _LibraryTrackAction {
   select,
+  goToArtist,
+  goToAlbum,
   startWave,
   delete,
   addToPlaylist,
@@ -551,6 +634,8 @@ String _offlineActionLabel(BuildContext context, _LibraryTrackAction action) =>
 class _TrackActionsSheet extends StatelessWidget {
   const _TrackActionsSheet({
     required this.track,
+    required this.onGoToArtist,
+    required this.onGoToAlbum,
     required this.onStartWave,
     required this.onDelete,
     required this.onAddToPlaylist,
@@ -560,6 +645,8 @@ class _TrackActionsSheet extends StatelessWidget {
   });
 
   final Track track;
+  final VoidCallback onGoToArtist;
+  final VoidCallback onGoToAlbum;
   final VoidCallback onStartWave;
   final VoidCallback onDelete;
   final VoidCallback onAddToPlaylist;
@@ -592,6 +679,16 @@ class _TrackActionsSheet extends StatelessWidget {
               label: _offlineActionLabel(context, action),
               onTap: onOfflineAction!,
             ),
+          _SheetAction(
+            icon: Icons.person_outline_rounded,
+            label: context.tr('artistCatalog.goToArtist'),
+            onTap: onGoToArtist,
+          ),
+          _SheetAction(
+            icon: Icons.album_outlined,
+            label: context.tr('album.goToAlbum'),
+            onTap: onGoToAlbum,
+          ),
           _SheetAction(
             icon: Icons.waves_rounded,
             label: context.tr('waveSession.startWave'),
@@ -636,7 +733,9 @@ class _SheetFrame extends StatelessWidget {
 class _SheetHandle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    if (AppLayout.isDesktopPlatform) return const SizedBox.shrink();
+    if (AppLayout.isDesktopPlatform) {
+      return const SizedBox(height: AppSpacing.l);
+    }
     return Center(
       child: Container(
         margin: const EdgeInsets.only(top: AppSpacing.m, bottom: AppSpacing.s),

@@ -1,0 +1,9 @@
+{
+  "has_more": false,
+  "items": [],
+  "next_cursor": null,
+  "seed": {
+    "asset_id": "<uuid-6>",
+    "status": "seed_not_analyzed"
+  }
+}

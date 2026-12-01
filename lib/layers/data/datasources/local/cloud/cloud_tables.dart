@@ -106,3 +106,57 @@ class CloudUploadTable extends Table {
   @override
   Set<Column<Object>> get primaryKey => {id};
 }
+
+/// A provider song saved to the account's Library without OwlSonic audio
+/// (`library.external.upsert`). Server rows of the signed-in account: purged
+/// on sign-out, never mixed with [TrackTable] (no file, no cloud track).
+class ExternalLibraryItemTable extends Table {
+  TextColumn get itemId => text()();
+  TextColumn get provider => text()();
+  TextColumn get providerTrackId => text()();
+  TextColumn get title => text()();
+  TextColumn get artistName => text().nullable()();
+  TextColumn get albumTitle => text().nullable()();
+  IntColumn get durationMs => integer().nullable()();
+  TextColumn get artworkUrl => text().nullable()();
+  BoolColumn get favorite => boolean().withDefault(const Constant(false))();
+  DateTimeColumn get addedAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime()();
+
+  /// Aggregates from `history.append` v2.
+  IntColumn get playCount => integer().withDefault(const Constant(0))();
+  DateTimeColumn get lastPlayedAt => dateTime().nullable()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {itemId};
+}
+
+/// External entries of a cloud playlist (`playlist.items` v2). Track entries
+/// stay in [CloudPlaylistItemTable]; [position] is the slot in the full mixed
+/// list. [externalItemId] has no foreign key on purpose: an entry whose item
+/// is deleted or not synced yet is shown as unavailable, not dropped.
+class CloudPlaylistExternalItemTable extends Table {
+  TextColumn get itemId => text()();
+  TextColumn get playlistId =>
+      text().references(PlaylistTable, #id, onDelete: KeyAction.cascade)();
+  TextColumn get externalItemId => text()();
+  IntColumn get position => integer()();
+
+  @override
+  Set<Column<Object>> get primaryKey => {itemId};
+}
+
+/// Plays of external items (`history.append` v2), idempotent by event id.
+class ExternalPlayEventTable extends Table {
+  TextColumn get eventId => text()();
+  TextColumn get externalItemId => text()();
+  DateTimeColumn get playedAt => dateTime()();
+  IntColumn get listenedMs => integer()();
+
+  /// True for a play recorded on this device that the server has not
+  /// confirmed yet (it is sent again until it is).
+  BoolColumn get pending => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column<Object>> get primaryKey => {eventId};
+}

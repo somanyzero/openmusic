@@ -1,0 +1,19 @@
+{
+  "status": "completed",
+  "deduplicated": true,
+  "track": {
+    "id": "00000000-0000-7000-8000-000000000201",
+    "title": "Zero Upload Track",
+    "artist_name": "Sonic Owl",
+    "album_title": "Canonical Pool",
+    "album_artist": "Sonic Owl",
+    "track_number": 1,
+    "disc_number": 1,
+    "year": 2026,
+    "genres": ["Electronic"],
+    "duration_ms": 214000,
+    "has_artwork": true,
+    "added_at": "2026-04-20T12:00:00Z",
+    "created_at": "2026-04-20T12:00:00Z"
+  }
+}

@@ -1,12 +1,69 @@
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_models.dart';
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_sync_events.dart';
 
+sealed class SyncParseResult {
+  const SyncParseResult();
+}
+
+final class SyncEventParsed extends SyncParseResult {
+  const SyncEventParsed(this.event);
+  final CloudSyncEvent event;
+}
+
+enum SyncSkipReason { unknownType, unknownVersion }
+
+final class SyncEventSkipped extends SyncParseResult {
+  const SyncEventSkipped(this.raw, this.reason);
+  final SyncEvent raw;
+  final SyncSkipReason reason;
+}
+
 /// Explicit `(type, version)` parser for the `SyncEventOut` union. The OpenAPI
 /// union has no discriminator (`library.upsert` exists as v1 and v2), so
-/// codegen discrimination is not used. Unknown pairs and malformed payloads
-/// throw [SyncEventRejected]; nothing is guessed or silently skipped.
+/// codegen discrimination is not used. [parse] throws [SyncEventRejected] for
+/// unknown pairs and malformed payloads; [parseOrSkip] skips only unknown
+/// pairs (reported, never guessed) and still rejects malformed known ones.
 class OwlSonicSyncParser {
   const OwlSonicSyncParser();
+
+  /// Bumped whenever this client starts understanding an event type or
+  /// version it used to skip. Accounts that synced under a lower epoch may
+  /// have skipped such events, so they re-bootstrap once (see
+  /// `SyncSupportEpochStore`).
+  static const supportEpoch = 2;
+
+  /// Every `(type, versions)` pair [parse] understands.
+  static const _supported = <String, Set<int>>{
+    'library.upsert': {1, 2},
+    'library.delete': {1},
+    'analysis.upsert': {1},
+    'playlist.upsert': {1},
+    'playlist.delete': {1},
+    'playlist.items': {1, 2},
+    'history.append': {1, 2},
+    'library.external.upsert': {1},
+    'library.external.delete': {1},
+  };
+
+  /// Whether [parse] understands this exact pair.
+  static bool supports(String type, int version) =>
+      _supported[type]?.contains(version) ?? false;
+
+  /// Tolerant entry point for sync pages. An event of a type this client has
+  /// never heard of, or a version of a known type it does not implement, is
+  /// reported as skipped so the page can still be applied. A supported pair
+  /// with a malformed payload still throws [SyncEventRejected]: that is
+  /// corruption, not a newer protocol.
+  SyncParseResult parseOrSkip(SyncEvent raw) {
+    final versions = _supported[raw.type];
+    if (versions == null) {
+      return SyncEventSkipped(raw, SyncSkipReason.unknownType);
+    }
+    if (!versions.contains(raw.version)) {
+      return SyncEventSkipped(raw, SyncSkipReason.unknownVersion);
+    }
+    return SyncEventParsed(parse(raw));
+  }
 
   CloudSyncEvent parse(SyncEvent raw) {
     final key = (raw.type, raw.version);
@@ -34,7 +91,18 @@ class OwlSonicSyncParser {
           playlistId: _uuid(raw.payload, 'playlist_id'),
         ),
         ('playlist.items', 1) => _playlistItems(raw),
+        ('playlist.items', 2) => _playlistItemsV2(raw),
         ('history.append', 1) => _historyAppend(raw),
+        ('history.append', 2) => _historyAppendV2(raw),
+        ('library.external.upsert', 1) => _externalUpsert(raw),
+        ('library.external.delete', 1) => LibraryExternalDeleteSyncEvent(
+          id: raw.id,
+          entityId: raw.entityId,
+          itemId: _uuid(raw.payload, 'item_id'),
+          provider: _string(raw.payload, 'provider'),
+          providerTrackId: _string(raw.payload, 'provider_track_id'),
+          deletedAt: _date(raw.payload, 'deleted_at'),
+        ),
         _ => throw SyncEventRejected(
           type: raw.type,
           version: raw.version,
@@ -152,6 +220,97 @@ class OwlSonicSyncParser {
             ),
           )
           .toList(growable: false),
+    );
+  }
+
+  LibraryExternalUpsertSyncEvent _externalUpsert(SyncEvent raw) {
+    final p = raw.payload;
+    return LibraryExternalUpsertSyncEvent(
+      id: raw.id,
+      entityId: raw.entityId,
+      itemId: _uuid(p, 'item_id'),
+      provider: _string(p, 'provider'),
+      providerTrackId: _string(p, 'provider_track_id'),
+      title: _string(p, 'title'),
+      artistName: _optString(p, 'artist_name'),
+      albumTitle: _optString(p, 'album_title'),
+      durationMs: _optInt(p, 'duration_ms'),
+      artworkUrl: _optString(p, 'artwork_url'),
+      favorite: p['favorite'] as bool,
+      addedAt: _date(p, 'added_at'),
+      updatedAt: _date(p, 'updated_at'),
+    );
+  }
+
+  /// `ItemRef`: `kind` decides which id must be present; the other is ignored.
+  static ({String? trackId, String? externalItemId}) _itemRef(Object? value) {
+    final ref = Map<String, dynamic>.from(value as Map);
+    return switch (ref['kind']) {
+      'track' => (trackId: _uuid(ref, 'track_id'), externalItemId: null),
+      'external' => (
+        trackId: null,
+        externalItemId: _uuid(ref, 'external_item_id'),
+      ),
+      _ => throw const FormatException('ref kind'),
+    };
+  }
+
+  PlaylistItemsV2SyncEvent _playlistItemsV2(SyncEvent raw) {
+    final p = raw.payload;
+    final entries = <CloudPlaylistEntryRef>[];
+    final itemIds = <String>{};
+    final positions = <int>{};
+    for (final value in p['items'] as List) {
+      final item = Map<String, dynamic>.from(value as Map);
+      final ref = _itemRef(item['ref']);
+      final entry = CloudPlaylistEntryRef(
+        itemId: _uuid(item, 'item_id'),
+        position: _nonNegative(item, 'position'),
+        trackId: ref.trackId,
+        externalItemId: ref.externalItemId,
+      );
+      // Duplicates of a song are fine; two entries with one id or one slot
+      // are not a list.
+      if (!itemIds.add(entry.itemId) || !positions.add(entry.position)) {
+        throw const FormatException('duplicate item id or position');
+      }
+      entries.add(entry);
+    }
+    return PlaylistItemsV2SyncEvent(
+      id: raw.id,
+      entityId: raw.entityId,
+      playlistId: _uuid(p, 'playlist_id'),
+      entries: entries,
+      updatedAt: _date(p, 'updated_at'),
+    );
+  }
+
+  CloudSyncEvent _historyAppendV2(SyncEvent raw) {
+    final p = raw.payload;
+    final ref = _itemRef(p['ref']);
+    final playCount = _nonNegative(p, 'play_count');
+    if (playCount < 1) throw const FormatException('play_count');
+    if (ref.trackId != null) {
+      return HistoryAppendSyncEvent(
+        id: raw.id,
+        entityId: raw.entityId,
+        eventId: _uuid(p, 'event_id'),
+        trackId: ref.trackId!,
+        playedAt: _date(p, 'played_at'),
+        listenedMs: _nonNegative(p, 'listened_ms'),
+        playCount: playCount,
+        lastPlayedAt: _date(p, 'last_played_at'),
+      );
+    }
+    return ExternalHistoryAppendSyncEvent(
+      id: raw.id,
+      entityId: raw.entityId,
+      eventId: _uuid(p, 'event_id'),
+      externalItemId: ref.externalItemId!,
+      playedAt: _date(p, 'played_at'),
+      listenedMs: _nonNegative(p, 'listened_ms'),
+      playCount: playCount,
+      lastPlayedAt: _date(p, 'last_played_at'),
     );
   }
 

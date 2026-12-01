@@ -1,9 +1,10 @@
 import 'dart:async';
 
+import 'package:owlsonic/layers/presentation/features/playlist/ui/mixed_playlist_list.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:go_router/go_router.dart';
 import 'package:owlsonic/core/di/di.dart';
 import 'package:owlsonic/core/services/cloud/auto_sync_service.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
@@ -16,10 +17,14 @@ import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist_det
 import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/playlist_cover.dart';
+import 'package:owlsonic/layers/presentation/shared/widgets/cached_image.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/snackbars/custom_snack_bar.dart';
 import 'package:owlsonic/layers/presentation/features/track/ui/widgets/track_item.dart';
 import 'package:owlsonic/layers/presentation/features/library/ui/library_screen.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/playlist_components.dart';
+import 'package:owlsonic/layers/presentation/features/album/ui/album_screen.dart';
+import 'package:owlsonic/layers/presentation/features/artist_catalog/ui/artist_catalog_screen.dart';
+import 'package:owlsonic/layers/presentation/features/playlist/ui/playlist_smart_cleanup_screen.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/stagger_item.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/desktop_state_view.dart';
 
@@ -39,15 +44,34 @@ class _PlaylistScreenBody extends StatefulWidget {
 
 class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
   bool _isEditing = false;
+  bool _addingTracksInline = false;
+  bool _renamingInline = false;
   String? _selectedTrackId;
 
+  void _openSmartCleanup(BuildContext ctx, String playlistId) {
+    Navigator.of(ctx).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlaylistSmartCleanupScreen(playlistId: playlistId),
+      ),
+    );
+  }
+
   void _showMoreMenu(BuildContext ctx) {
+    final loaded = ctx.read<PlaylistDetailBloc>().state;
+    final playlistId = loaded is PlaylistDetailLoaded
+        ? loaded.playlist.id
+        : null;
     if (AppLayout.isDesktopPlatform) {
       final size = MediaQuery.sizeOf(ctx);
       showMenu<String>(
         context: ctx,
         position: RelativeRect.fromLTRB(size.width - 210, 52, 20, 0),
         items: [
+          if (playlistId != null)
+            PopupMenuItem(
+              value: 'smart_cleanup',
+              child: Text(ctx.tr('smartCleanup.menuAction')),
+            ),
           PopupMenuItem(value: 'rename', child: Text(ctx.tr('playlist.edit'))),
           PopupMenuItem(
             value: 'delete',
@@ -56,6 +80,9 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
         ],
       ).then((action) {
         if (!mounted || !ctx.mounted) return;
+        if (action == 'smart_cleanup' && playlistId != null) {
+          _openSmartCleanup(ctx, playlistId);
+        }
         if (action == 'rename') _showRenameSheet(ctx);
         if (action == 'delete') _confirmDelete(ctx);
       });
@@ -65,14 +92,14 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
       context: ctx,
       backgroundColor: Colors.transparent,
       useRootNavigator: true,
-      builder: (_) => PlaylistActionsSheet(
+      builder: (sheetCtx) => PlaylistActionsSheet(
         onRename: () {
-          ctx.pop();
-          _showRenameSheet(ctx);
+          Navigator.of(sheetCtx).pop();
+          if (ctx.mounted) _showRenameSheet(ctx);
         },
         onDelete: () {
-          ctx.pop();
-          _confirmDelete(ctx);
+          Navigator.of(sheetCtx).pop();
+          if (ctx.mounted) _confirmDelete(ctx);
         },
       ),
     );
@@ -82,11 +109,18 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
     final bloc = ctx.read<PlaylistDetailBloc>();
     final loaded = bloc.state;
     if (loaded is! PlaylistDetailLoaded) return;
+    if (AppLayout.isDesktopPlatform) {
+      setState(() {
+        _isEditing = false;
+        _renamingInline = true;
+      });
+      return;
+    }
     AdaptivePresentation.showSurface<void>(
       ctx,
       maxWidth: 480,
       maxHeight: 600,
-      builder: (_) => PlaylistRenameSheet(
+      builder: (sheetCtx) => PlaylistRenameSheet(
         initialName: loaded.playlist.name,
         initialDescription: loaded.playlist.description,
         initialImageUrl: loaded.playlist.imageUrl,
@@ -98,7 +132,7 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
               imageUrl: imageUrl,
             ),
           );
-          ctx.pop();
+          Navigator.of(sheetCtx).pop();
         },
       ),
     );
@@ -120,7 +154,7 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
         ),
         actions: [
           TextButton(
-            onPressed: () => dialogCtx.pop(),
+            onPressed: () => Navigator.of(dialogCtx).pop(),
             child: Text(
               context.tr('common.cancel'),
               style: AppText.bodyL.copyWith(color: AppColors.textSub),
@@ -129,7 +163,7 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
           TextButton(
             onPressed: () {
               bloc.add(const PlaylistDetailDelete());
-              dialogCtx.pop();
+              Navigator.of(dialogCtx).pop();
             },
             child: Text(
               context.tr('common.delete'),
@@ -160,6 +194,11 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
         context: ctx,
         position: RelativeRect.fromLTRB(offset.dx + 16, offset.dy + 20, 0, 0),
         items: [
+          PopupMenuItem(
+            value: 'artist',
+            child: Text(ctx.tr('artistCatalog.goToArtist')),
+          ),
+          PopupMenuItem(value: 'album', child: Text(ctx.tr('album.goToAlbum'))),
           if (unsynced)
             PopupMenuItem(
               value: 'sync',
@@ -171,6 +210,8 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
           ),
         ],
       ).then((action) {
+        if (action == 'artist' && ctx.mounted) openArtistForTrack(ctx, track);
+        if (action == 'album' && ctx.mounted) openAlbumForTrack(ctx, track);
         if (action == 'remove') bloc.add(PlaylistDetailRemoveTrack(track.id));
         if (action == 'sync' && ctx.mounted) _syncTrack(ctx, track);
       });
@@ -180,16 +221,24 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
       context: ctx,
       backgroundColor: Colors.transparent,
       useRootNavigator: true,
-      builder: (_) => PlaylistTrackOptionsSheet(
+      builder: (sheetCtx) => PlaylistTrackOptionsSheet(
         track: track,
+        onGoToArtist: () {
+          Navigator.of(sheetCtx).pop();
+          if (ctx.mounted) openArtistForTrack(ctx, track);
+        },
+        onGoToAlbum: () {
+          Navigator.of(sheetCtx).pop();
+          if (ctx.mounted) openAlbumForTrack(ctx, track);
+        },
         onRemove: () {
           bloc.add(PlaylistDetailRemoveTrack(track.id));
-          ctx.pop();
+          Navigator.of(sheetCtx).pop();
         },
         onSync: unsynced
             ? () {
-                ctx.pop();
-                _syncTrack(ctx, track);
+                Navigator.of(sheetCtx).pop();
+                if (ctx.mounted) _syncTrack(ctx, track);
               }
             : null,
       ),
@@ -197,6 +246,13 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
   }
 
   void _showAddTrackSheet(BuildContext ctx) {
+    if (AppLayout.isDesktopPlatform) {
+      setState(() {
+        _isEditing = false;
+        _addingTracksInline = !_addingTracksInline;
+      });
+      return;
+    }
     final detailBloc = ctx.read<PlaylistDetailBloc>();
     final trackState = ctx.read<TrackBloc>().state;
     final allTracks = trackState is TrackLoaded
@@ -259,9 +315,13 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
                 ),
               ),
               PlaylistDetailLoaded(:final playlist, :final tracks) =>
-                _isEditing
-                    ? _buildEditView(context, playlist, tracks)
-                    : _buildViewMode(context, playlist, tracks),
+                MixedPlaylistGate(
+                  playlistId: playlist.id,
+                  onAddTrack: () => _showAddTrackSheet(context),
+                  fallback: _isEditing
+                      ? _buildEditView(context, playlist, tracks)
+                      : _buildViewMode(context, playlist, tracks),
+                ),
               PlaylistDetailDeleted() => const SizedBox.shrink(),
             },
           );
@@ -274,14 +334,18 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
     final playlistName = state is PlaylistDetailLoaded
         ? state.playlist.name
         : '';
+    final desktop = AppLayout.isDesktopPlatform;
 
     return AppBar(
       backgroundColor: AppColors.bg,
       scrolledUnderElevation: 0,
-      title: Text(
-        _isEditing ? context.tr('common.edit') : playlistName,
-        style: AppText.display3,
-      ),
+      automaticallyImplyLeading: !desktop || Navigator.of(context).canPop(),
+      title: desktop && !_isEditing
+          ? null
+          : Text(
+              _isEditing ? context.tr('common.edit') : playlistName,
+              style: desktop ? AppText.display2 : AppText.display3,
+            ),
       actions: _isEditing
           ? [
               TextButton(
@@ -295,8 +359,20 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
           : [
               if (state is PlaylistDetailLoaded) ...[
                 IconButton(
+                  key: const ValueKey('playlist-smart-cleanup-button'),
+                  tooltip: context.tr('smartCleanup.menuAction'),
                   icon: const Icon(
-                    Icons.edit_outlined,
+                    Icons.auto_fix_high_rounded,
+                    color: AppColors.textSub,
+                    size: 20,
+                  ),
+                  onPressed: () =>
+                      _openSmartCleanup(context, state.playlist.id),
+                ),
+                IconButton(
+                  tooltip: context.tr('common.edit'),
+                  icon: const Icon(
+                    Icons.swap_vert_rounded,
                     color: AppColors.textSub,
                     size: 20,
                   ),
@@ -334,14 +410,18 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
             tracks.any((track) => track.id == playerSel.currentTrackId);
 
         if (desktop) {
+          final pad = AppLayout.desktopPaddingFor(
+            MediaQuery.sizeOf(context).width,
+          );
+          final showInlineAdd = tracks.isEmpty || _addingTracksInline;
           return Column(
             children: [
               Padding(
-                padding: EdgeInsets.all(
-                  AppLayout.desktopPaddingFor(MediaQuery.sizeOf(context).width),
-                ),
+                padding: EdgeInsets.fromLTRB(pad, 16, pad, 20),
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: _renamingInline
+                      ? CrossAxisAlignment.start
+                      : CrossAxisAlignment.end,
                   children: [
                     PlaylistCover(
                       imageUrl: playlist.imageUrl,
@@ -356,79 +436,152 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
                     ),
                     const SizedBox(width: 24),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            playlist.name,
-                            style: AppText.display2,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (playlist.description?.trim().isNotEmpty == true)
-                            Text(
-                              playlist.description!,
-                              style: AppText.bodyM,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
+                      child: _renamingInline
+                          ? _DesktopInlinePlaylistEditor(
+                              initialName: playlist.name,
+                              initialDescription: playlist.description,
+                              initialImageUrl: playlist.imageUrl,
+                              onCancel: () =>
+                                  setState(() => _renamingInline = false),
+                              onSave: (name, description, imageUrl) {
+                                context.read<PlaylistDetailBloc>().add(
+                                  PlaylistDetailRename(
+                                    name: name,
+                                    description: description,
+                                    imageUrl: imageUrl,
+                                  ),
+                                );
+                                setState(() => _renamingInline = false);
+                              },
+                            )
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                InkWell(
+                                  key: const ValueKey('playlist-header-title'),
+                                  borderRadius: BorderRadius.circular(6),
+                                  onTap: () =>
+                                      setState(() => _renamingInline = true),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 2,
+                                    ),
+                                    child: Text(
+                                      playlist.name,
+                                      style: AppText.display2,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                ),
+                                if (playlist.description?.trim().isNotEmpty ==
+                                    true)
+                                  Text(
+                                    playlist.description!,
+                                    style: AppText.bodyM,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                const SizedBox(height: 8),
+                                Text(
+                                  context.tr(
+                                    'common.trackCount',
+                                    namedArgs: {'count': '${tracks.length}'},
+                                  ),
+                                  style: AppText.bodyXS,
+                                ),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  spacing: 10,
+                                  runSpacing: 8,
+                                  children: [
+                                    FilledButton.icon(
+                                      onPressed: tracks.isEmpty
+                                          ? null
+                                          : () {
+                                              if (isPlayingThis) {
+                                                context.read<PlayerBloc>().add(
+                                                  PlayerPlayPauseToggled(),
+                                                );
+                                              } else {
+                                                context.read<PlayerBloc>().add(
+                                                  PlayerQueueSet(tracks),
+                                                );
+                                              }
+                                            },
+                                      icon: Icon(
+                                        isPlayingThis && playerSel.isPlaying
+                                            ? Icons.pause
+                                            : Icons.play_arrow,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        context.tr(
+                                          isPlayingThis && playerSel.isPlaying
+                                              ? 'playlist.pause'
+                                              : 'playlist.playAll',
+                                        ),
+                                      ),
+                                    ),
+                                    OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'playlist-desktop-add-tracks-toggle',
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _addingTracksInline =
+                                            !_addingTracksInline,
+                                      ),
+                                      icon: Icon(
+                                        showInlineAdd && tracks.isNotEmpty
+                                            ? Icons.check_rounded
+                                            : Icons.add_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text(
+                                        context.tr(
+                                          showInlineAdd && tracks.isNotEmpty
+                                              ? 'common.done'
+                                              : 'playlist.addTrack',
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                          const SizedBox(height: 8),
-                          Text(
-                            context.tr(
-                              'common.trackCount',
-                              namedArgs: {'count': '${tracks.length}'},
-                            ),
-                            style: AppText.bodyXS,
-                          ),
-                          const SizedBox(height: 12),
-                          FilledButton.icon(
-                            onPressed: tracks.isEmpty
-                                ? null
-                                : () {
-                                    if (isPlayingThis) {
-                                      context.read<PlayerBloc>().add(
-                                        PlayerPlayPauseToggled(),
-                                      );
-                                    } else {
-                                      context.read<PlayerBloc>().add(
-                                        PlayerQueueSet(tracks),
-                                      );
-                                    }
-                                  },
-                            icon: Icon(
-                              isPlayingThis && playerSel.isPlaying
-                                  ? Icons.pause
-                                  : Icons.play_arrow,
-                              size: 18,
-                            ),
-                            label: Text(
-                              context.tr(
-                                isPlayingThis && playerSel.isPlaying
-                                    ? 'playlist.pause'
-                                    : 'playlist.playAll',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                   ],
                 ),
               ),
-              Expanded(
-                child: tracks.isEmpty
-                    ? DesktopStateView(
-                        icon: Icons.queue_music_outlined,
-                        title: context.tr('playlist.empty'),
-                        actionLabel: context.tr('playlist.addTrack'),
-                        onAction: () => _showAddTrackSheet(context),
-                      )
-                    : DesktopLibraryTrackTable(
-                        tracks: tracks,
-                        onMore: _showTrackOptions,
-                        unsyncedTrackIds: playlist.unsyncedTrackIds,
-                      ),
-              ),
+              if (tracks.isNotEmpty)
+                Expanded(
+                  key: const ValueKey('playlist-tracks-expanded'),
+                  flex: showInlineAdd ? 5 : 1,
+                  child: DesktopLibraryTrackTable(
+                    tracks: tracks,
+                    onMore: _showTrackOptions,
+                    unsyncedTrackIds: playlist.unsyncedTrackIds,
+                  ),
+                ),
+              if (showInlineAdd)
+                Expanded(
+                  key: const ValueKey('playlist-inline-add-expanded'),
+                  flex: tracks.isEmpty ? 1 : 4,
+                  child: _DesktopInlineAddTracksSection(
+                    playlistTrackIds: playlist.trackIds.toSet(),
+                    horizontalPadding: pad,
+                    showClose: tracks.isNotEmpty,
+                    onClose: () => setState(() => _addingTracksInline = false),
+                    onAdd: (track) {
+                      if (!_addingTracksInline) {
+                        setState(() => _addingTracksInline = true);
+                      }
+                      context.read<PlaylistDetailBloc>().add(
+                        PlaylistDetailAddTrack(track),
+                      );
+                    },
+                  ),
+                ),
             ],
           );
         }
@@ -615,23 +768,32 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
           ),
         ),
         Expanded(
-          child: ReorderableListView.builder(
-            itemCount: tracks.length,
-            onReorderItem: (oldIndex, newIndex) {
-              context.read<PlaylistDetailBloc>().add(
-                PlaylistDetailReorder(oldIndex, newIndex),
-              );
-            },
-            proxyDecorator: (child, index, animation) =>
-                Material(color: Colors.transparent, child: child),
-            itemBuilder: (context, index) {
-              final track = tracks[index];
-              return PlaylistEditableTrackItem(
-                key: ValueKey(track.id),
-                track: track,
-                onRemove: () => context.read<PlaylistDetailBloc>().add(
-                  PlaylistDetailRemoveTrack(track.id),
-                ),
+          child: Builder(
+            builder: (context) {
+              final seen = <String, int>{};
+              final keys = <String>[
+                for (final track in tracks)
+                  '${track.id}#${seen[track.id] = (seen[track.id] ?? 0) + 1}',
+              ];
+              return ReorderableListView.builder(
+                itemCount: tracks.length,
+                onReorderItem: (oldIndex, newIndex) {
+                  context.read<PlaylistDetailBloc>().add(
+                    PlaylistDetailReorder(oldIndex, newIndex),
+                  );
+                },
+                proxyDecorator: (child, index, animation) =>
+                    Material(color: Colors.transparent, child: child),
+                itemBuilder: (context, index) {
+                  final track = tracks[index];
+                  return PlaylistEditableTrackItem(
+                    key: ValueKey(keys[index]),
+                    track: track,
+                    onRemove: () => context.read<PlaylistDetailBloc>().add(
+                      PlaylistDetailRemoveTrack(track.id, index: index),
+                    ),
+                  );
+                },
               );
             },
           ),
@@ -677,6 +839,387 @@ class _PlaylistScreenBodyState extends State<_PlaylistScreenBody> {
               namedArgs: {'count': tracks.length.toString()},
             ),
             style: AppText.bodyXS,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopInlinePlaylistEditor extends StatefulWidget {
+  const _DesktopInlinePlaylistEditor({
+    required this.initialName,
+    required this.initialDescription,
+    required this.initialImageUrl,
+    required this.onSave,
+    required this.onCancel,
+  });
+
+  final String initialName;
+  final String? initialDescription;
+  final String? initialImageUrl;
+  final void Function(String name, String? description, String? imageUrl)
+  onSave;
+  final VoidCallback onCancel;
+
+  @override
+  State<_DesktopInlinePlaylistEditor> createState() =>
+      _DesktopInlinePlaylistEditorState();
+}
+
+class _DesktopInlinePlaylistEditorState
+    extends State<_DesktopInlinePlaylistEditor> {
+  late final TextEditingController _nameCtrl = TextEditingController(
+    text: widget.initialName,
+  );
+  late final TextEditingController _descCtrl = TextEditingController(
+    text: widget.initialDescription ?? '',
+  );
+  late final TextEditingController _imageCtrl = TextEditingController(
+    text: widget.initialImageUrl ?? '',
+  );
+  late bool _canSave = widget.initialName.trim().isNotEmpty;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    _imageCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (!_canSave) return;
+    final desc = _descCtrl.text.trim();
+    final image = _imageCtrl.text.trim();
+    widget.onSave(
+      _nameCtrl.text.trim(),
+      desc.isEmpty ? null : desc,
+      image.isEmpty ? null : image,
+    );
+  }
+
+  InputDecoration _fieldDecoration(String hint) => InputDecoration(
+    isDense: true,
+    hintText: hint,
+    hintStyle: AppText.bodyM.copyWith(color: AppColors.muted),
+    filled: true,
+    fillColor: AppColors.surface,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: const BorderSide(color: AppColors.border),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: const BorderSide(color: AppColors.border),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(10),
+      borderSide: const BorderSide(color: AppColors.borderAct),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      onKeyEvent: (node, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.escape) {
+          widget.onCancel();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: const ValueKey('playlist-inline-name-input'),
+              controller: _nameCtrl,
+              autofocus: true,
+              maxLength: 50,
+              style: AppText.bodyL.copyWith(fontWeight: FontWeight.w600),
+              onChanged: (v) => setState(() => _canSave = v.trim().isNotEmpty),
+              onSubmitted: (_) => _submit(),
+              decoration: _fieldDecoration(
+                context.tr('playlist.nameHint'),
+              ).copyWith(counterText: ''),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _descCtrl,
+              maxLines: 2,
+              style: AppText.bodyS,
+              decoration: _fieldDecoration(
+                context.tr('playlist.descriptionHint'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _imageCtrl,
+              maxLines: 1,
+              style: AppText.bodyS,
+              onSubmitted: (_) => _submit(),
+              decoration: _fieldDecoration(context.tr('playlist.imageUrlHint')),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                FilledButton(
+                  onPressed: _canSave ? _submit : null,
+                  child: Text(context.tr('common.save')),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: widget.onCancel,
+                  child: Text(context.tr('common.cancel')),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopInlineAddTracksSection extends StatefulWidget {
+  const _DesktopInlineAddTracksSection({
+    required this.playlistTrackIds,
+    required this.horizontalPadding,
+    required this.showClose,
+    required this.onClose,
+    required this.onAdd,
+  });
+
+  final Set<String> playlistTrackIds;
+  final double horizontalPadding;
+  final bool showClose;
+  final VoidCallback onClose;
+  final ValueChanged<Track> onAdd;
+
+  @override
+  State<_DesktopInlineAddTracksSection> createState() =>
+      _DesktopInlineAddTracksSectionState();
+}
+
+class _DesktopInlineAddTracksSectionState
+    extends State<_DesktopInlineAddTracksSection> {
+  final _filterController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _filterController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allTracks = context.select<TrackBloc, List<Track>>(
+      (bloc) => bloc.state is TrackLoaded
+          ? (bloc.state as TrackLoaded).tracks
+          : const <Track>[],
+    );
+    final q = _query.trim().toLowerCase();
+    final available = allTracks
+        .where((track) {
+          if (widget.playlistTrackIds.contains(track.id)) return false;
+          if (q.isEmpty) return true;
+          if (track.title.toLowerCase().contains(q)) return true;
+          return track.artists.any((a) => a.name.toLowerCase().contains(q));
+        })
+        .toList(growable: false);
+
+    return Container(
+      key: const ValueKey('playlist-inline-add-section'),
+      decoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppColors.border)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              widget.horizontalPadding,
+              14,
+              widget.horizontalPadding,
+              10,
+            ),
+            child: Row(
+              children: [
+                Text(context.tr('playlist.addTrack'), style: AppText.display3),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 340),
+                    child: SizedBox(
+                      height: 36,
+                      child: TextField(
+                        key: const ValueKey('playlist-inline-filter-input'),
+                        controller: _filterController,
+                        onChanged: (v) => setState(() => _query = v),
+                        style: AppText.bodyS,
+                        decoration: InputDecoration(
+                          isDense: true,
+                          hintText: context.tr('common.search'),
+                          hintStyle: AppText.bodyS.copyWith(
+                            color: AppColors.muted,
+                          ),
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 17,
+                            color: AppColors.textSub,
+                          ),
+                          suffixIcon: _query.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 15,
+                                    color: AppColors.muted,
+                                  ),
+                                  onPressed: () {
+                                    _filterController.clear();
+                                    setState(() => _query = '');
+                                  },
+                                )
+                              : null,
+                          filled: true,
+                          fillColor: AppColors.surface,
+                          contentPadding: const EdgeInsets.symmetric(
+                            vertical: 8,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(
+                              color: AppColors.border,
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(
+                              color: AppColors.border,
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(10),
+                            borderSide: const BorderSide(
+                              color: AppColors.borderAct,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const Spacer(),
+                if (widget.showClose)
+                  IconButton(
+                    tooltip: context.tr('common.close'),
+                    onPressed: widget.onClose,
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      size: 18,
+                      color: AppColors.muted,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: available.isEmpty
+                ? Center(
+                    child: Text(
+                      context.tr('playlist.noTracksToAdd'),
+                      style: AppText.bodyM,
+                    ),
+                  )
+                : ListView.builder(
+                    padding: EdgeInsets.fromLTRB(
+                      widget.horizontalPadding,
+                      0,
+                      widget.horizontalPadding,
+                      20,
+                    ),
+                    itemCount: available.length,
+                    itemBuilder: (context, index) {
+                      final track = available[index];
+                      final artists = track.artists
+                          .map((a) => a.name)
+                          .join(', ');
+                      return Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => widget.onAdd(track),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(
+                                    AppRadius.xs,
+                                  ),
+                                  child: SizedBox(
+                                    width: 38,
+                                    height: 38,
+                                    child: CachedImage(
+                                      url: track.imageUrl,
+                                      size: 38,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        track.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppText.bodyL,
+                                      ),
+                                      if (artists.isNotEmpty)
+                                        Text(
+                                          artists,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppText.bodyM,
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                OutlinedButton.icon(
+                                  key: ValueKey(
+                                    'playlist-inline-add-${track.id}',
+                                  ),
+                                  onPressed: () => widget.onAdd(track),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.add_rounded, size: 16),
+                                  label: Text(context.tr('common.add')),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),

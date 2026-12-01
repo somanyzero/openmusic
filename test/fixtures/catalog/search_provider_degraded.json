@@ -1,0 +1,11 @@
+{
+  "items": [],
+  "next_cursor": null,
+  "has_more": false,
+  "provider_status": [
+    {
+      "provider": "musicbrainz",
+      "status": "timeout"
+    }
+  ]
+}

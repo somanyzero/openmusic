@@ -8,7 +8,8 @@ class MoodMapState extends Equatable {
     this.tracks = const [],
     this.targetValence,
     this.targetArousal,
-    this.radius = 0.35,
+    this.mode = MoodWaveMode.stay,
+    this.radius = 0.16,
     this.selectedTrackId,
     this.error,
   });
@@ -17,6 +18,7 @@ class MoodMapState extends Equatable {
   final List<MoodMapTrack> tracks;
   final double? targetValence;
   final double? targetArousal;
+  final MoodWaveMode mode;
   final double radius;
   final String? selectedTrackId;
   final UiError? error;
@@ -28,11 +30,11 @@ class MoodMapState extends Equatable {
     return null;
   }
 
-  Set<String> get tracksInsideRadius {
+  List<MoodMapTrack> get nearbyTracks {
     final targetV = targetValence;
     final targetA = targetArousal;
-    if (targetV == null || targetA == null) return const {};
-    return tracks
+    if (targetV == null || targetA == null) return const [];
+    final inside = tracks
         .where(
           (track) =>
               track.track.isReadyToPlay &&
@@ -45,15 +47,28 @@ class MoodMapState extends Equatable {
                 radius: radius,
               ),
         )
-        .map((track) => track.track.id)
-        .toSet();
+        .toList();
+    inside.sort((a, b) {
+      final da =
+          (a.valence - targetV) * (a.valence - targetV) +
+          (a.arousal - targetA) * (a.arousal - targetA);
+      final db =
+          (b.valence - targetV) * (b.valence - targetV) +
+          (b.arousal - targetA) * (b.arousal - targetA);
+      return da.compareTo(db);
+    });
+    return inside;
   }
+
+  Set<String> get tracksInsideRadius =>
+      nearbyTracks.map((track) => track.track.id).toSet();
 
   MoodMapState copyWith({
     MoodMapStatus? status,
     List<MoodMapTrack>? tracks,
     Object? targetValence = _unsetMoodMapValue,
     Object? targetArousal = _unsetMoodMapValue,
+    MoodWaveMode? mode,
     double? radius,
     Object? selectedTrackId = _unsetMoodMapValue,
     Object? error = _unsetMoodMapValue,
@@ -66,6 +81,7 @@ class MoodMapState extends Equatable {
     targetArousal: identical(targetArousal, _unsetMoodMapValue)
         ? this.targetArousal
         : targetArousal as double?,
+    mode: mode ?? this.mode,
     radius: radius ?? this.radius,
     selectedTrackId: identical(selectedTrackId, _unsetMoodMapValue)
         ? this.selectedTrackId
@@ -81,6 +97,7 @@ class MoodMapState extends Equatable {
     tracks,
     targetValence,
     targetArousal,
+    mode,
     radius,
     selectedTrackId,
     error,

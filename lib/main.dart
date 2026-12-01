@@ -3,10 +3,11 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:easy_localization/easy_localization.dart';
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show kDebugMode, kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:owlsonic/core/app_router/app_router.dart';
 import 'package:owlsonic/core/bootstrap/app_bootstrap.dart';
 import 'package:owlsonic/core/bootstrap/app_initializer.dart';
@@ -15,9 +16,10 @@ import 'package:owlsonic/core/bootstrap/bootstrap_host.dart';
 import 'package:owlsonic/core/config/owlsonic_api_config.dart';
 import 'package:owlsonic/core/di/bloc_scope.dart';
 import 'package:owlsonic/core/di/di.dart';
+import 'package:owlsonic/core/native/owlsonic_native_bridge.dart';
 import 'package:owlsonic/core/services/cloud/auto_sync_settings.dart';
 import 'package:owlsonic/core/services/cloud/device_storage_mode_store.dart';
-import 'package:owlsonic/core/services/audio_player/audio_player_service.dart';
+import 'package:owlsonic/core/services/playback/playback_controller.dart';
 import 'package:owlsonic/core/services/audio_player/owlsonic_audio_handler.dart';
 import 'package:owlsonic/core/telemetry/sentry_crash_reporter.dart';
 import 'package:owlsonic/core/telemetry/posthog_analytics_tracker.dart';
@@ -35,21 +37,37 @@ import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final isDesktop = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+  PaintingBinding.instance.imageCache
+    ..maximumSize = isDesktop ? 250 : 150
+    ..maximumSizeBytes = (isDesktop ? 48 : 32) * 1024 * 1024;
+  OwlsonicNativeBridge.ensureInitialized();
   if (Platform.isWindows || Platform.isLinux) {
     JustAudioMediaKit.ensureInitialized();
   }
 
   FlutterError.onError = (details) {
-    FlutterError.presentError(details);
-    AppLogger.warning(
-      'Flutter framework error',
-      operation: 'flutter.framework',
-    );
+    if (kDebugMode) {
+      FlutterError.presentError(details);
+    }
+    if (!details.silent) {
+      unawaited(
+        AppLogger.captureException(
+          details.exception,
+          details.stack ?? StackTrace.current,
+          operation: 'flutter.framework',
+        ),
+      );
+    }
   };
   PlatformDispatcher.instance.onError = (error, stack) {
-    AppLogger.warning(
-      'Unhandled asynchronous error',
-      operation: 'flutter.platform_dispatcher',
+    unawaited(
+      AppLogger.captureException(
+        error,
+        stack,
+        operation: 'flutter.platform_dispatcher',
+        fatal: true,
+      ),
     );
     return true;
   };
@@ -57,13 +75,24 @@ Future<void> main() async {
 
   final consentStore = SharedPreferencesTelemetryConsentStore();
   final crashReporter = SentryCrashReporter();
-  final analyticsTracker = PostHogAnalyticsTracker();
+  String? appVersion;
+  String? buildNumber;
+  try {
+    final info = await PackageInfo.fromPlatform();
+    appVersion = info.version;
+    buildNumber = info.buildNumber;
+  } catch (_) {}
+  final analyticsTracker = PostHogAnalyticsTracker(
+    appVersion: appVersion,
+    buildNumber: buildNumber,
+  );
   var consentEnabled = false;
   var analyticsEnabled = false;
   AppLogger.configure(crashReporter);
 
   String? appDir;
   AppBootstrap? bootstrap;
+  StreamSubscription<AuthStatus>? authChangesSub;
   final initializer = AppInitializer([
     BootstrapStep(BootstrapPhase.telemetryConsent, () async {
       try {
@@ -90,6 +119,8 @@ Future<void> main() async {
       OwlSonicApiConfig.fromEnvironment().ensureReleaseReady(
         releaseMode: kReleaseMode,
       );
+      await authChangesSub?.cancel();
+      authChangesSub = null;
       if (getIt.isRegistered<String>()) await getIt.reset();
       await configureDependencies(
         appDir: appDir!,
@@ -102,7 +133,7 @@ Future<void> main() async {
       // Playback reads the device storage mode on every request; the old
       // first-launch question no longer loads it.
       var lastEpoch = getIt<AuthSession>().epoch;
-      getIt<AuthSession>().changes.listen((_) {
+      authChangesSub = getIt<AuthSession>().changes.listen((_) {
         final epoch = getIt<AuthSession>().epoch;
         if (epoch != lastEpoch) {
           lastEpoch = epoch;
@@ -119,7 +150,7 @@ Future<void> main() async {
     BootstrapStep(BootstrapPhase.audio, () async {
       await AudioService.init(
         builder: () => OwlsonicAudioHandler(
-          player: getIt<AudioPlayerService>(),
+          playback: getIt<PlaybackController>(),
           commands: getIt<PlaybackCommandBus>(),
         ),
         config: const AudioServiceConfig(

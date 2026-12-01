@@ -37,6 +37,45 @@ class _ProgressLineState extends State<ProgressLine> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final maxWidth = constraints.maxWidth;
+        final bar = Stack(
+          children: [
+            Container(height: 2, color: Colors.white.withValues(alpha: 0.06)),
+            AnimatedContainer(
+              duration: _draggingProgress != null
+                  ? Duration.zero
+                  : const Duration(milliseconds: 300),
+              curve: Curves.linear,
+              height: 2,
+              width: maxWidth * _displayProgress,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(
+                  alpha: _draggingProgress != null ? 0.7 : 0.35,
+                ),
+                borderRadius: const BorderRadius.only(
+                  topRight: Radius.circular(2),
+                  bottomRight: Radius.circular(2),
+                ),
+              ),
+            ),
+            if (_draggingProgress != null)
+              Positioned(
+                left: maxWidth * _displayProgress - 6,
+                top: -4,
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+          ],
+        );
+
+        if (widget.onSeek == null) {
+          return IgnorePointer(child: bar);
+        }
 
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -45,44 +84,7 @@ class _ProgressLineState extends State<ProgressLine> {
           onHorizontalDragEnd: _onDragEnd,
           child: Padding(
             padding: const EdgeInsets.only(bottom: 12),
-            child: Stack(
-              children: [
-                Container(
-                  height: 2,
-                  color: Colors.white.withValues(alpha: 0.06),
-                ),
-                AnimatedContainer(
-                  duration: _draggingProgress != null
-                      ? Duration.zero
-                      : const Duration(milliseconds: 300),
-                  curve: Curves.linear,
-                  height: 2,
-                  width: maxWidth * _displayProgress,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(
-                      alpha: _draggingProgress != null ? 0.7 : 0.35,
-                    ),
-                    borderRadius: const BorderRadius.only(
-                      topRight: Radius.circular(2),
-                      bottomRight: Radius.circular(2),
-                    ),
-                  ),
-                ),
-                if (_draggingProgress != null)
-                  Positioned(
-                    left: maxWidth * _displayProgress - 6,
-                    top: -4,
-                    child: Container(
-                      width: 12,
-                      height: 12,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            child: bar,
           ),
         );
       },

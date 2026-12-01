@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "INVALID_HOME_CURSOR",
+    "message": "Invalid cursor",
+    "request_id": "<uuid-11>",
+    "retryable": false
+  }
+}

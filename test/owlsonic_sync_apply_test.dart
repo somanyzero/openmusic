@@ -235,6 +235,47 @@ void main() {
     });
   });
 
+  group('tolerant parsing (FL-001)', () {
+    test('unknown type and unknown version skip; known pairs parse', () {
+      expect(
+        parser.parseOrSkip(ev('library.future', 1, const {})),
+        isA<SyncEventSkipped>().having(
+          (s) => s.reason,
+          'reason',
+          SyncSkipReason.unknownType,
+        ),
+      );
+      expect(
+        parser.parseOrSkip(ev('library.upsert', 3, libraryV2())),
+        isA<SyncEventSkipped>().having(
+          (s) => s.reason,
+          'reason',
+          SyncSkipReason.unknownVersion,
+        ),
+      );
+      expect(
+        parser.parseOrSkip(ev('library.upsert', 2, libraryV2())),
+        isA<SyncEventParsed>(),
+      );
+    });
+
+    test('a malformed KNOWN event still rejects', () {
+      expect(
+        () => parser.parseOrSkip(ev('library.upsert', 2, {'track_id': t1})),
+        throwsA(isA<SyncEventRejected>()),
+      );
+    });
+
+    test('unknown payload fields of a known event are ignored', () {
+      expect(
+        parser.parseOrSkip(
+          ev('playlist.delete', 1, {'playlist_id': p1, 'future_field': 1}),
+        ),
+        isA<SyncEventParsed>(),
+      );
+    });
+  });
+
   group('local apply', () {
     late AppDatabase db;
     late CloudLocalStore store;
@@ -536,17 +577,69 @@ void main() {
       },
     );
 
-    test('a page with an unknown event writes nothing', () async {
+    test('a page with a malformed KNOWN event writes nothing', () async {
       await expectLater(
         store.apply(
           page([
             ev('library.upsert', 2, libraryV2()),
+            ev('library.upsert', 2, {'track_id': t2}, entity: t2),
             ev('library.archive', 1, const {}),
           ]),
         ),
         throwsA(isA<SyncEventRejected>()),
       );
       expect(await db.select(db.trackTable).get(), isEmpty);
+    });
+
+    test(
+      'unknown events are skipped; the known ones in the page apply',
+      () async {
+        await store.apply(
+          page([
+            ev('library.upsert', 2, libraryV2()),
+            ev('library.future', 1, const {'x': 1}, entity: t2),
+            ev('library.upsert', 9, const {}, entity: t2),
+          ]),
+        );
+        expect(await track(t1), isNotNull);
+        expect(await track(t2), isNull);
+      },
+    );
+
+    test('a snapshot with an unreadable newer version never sweeps', () async {
+      await store.apply(
+        page([
+          ev('library.upsert', 2, libraryV2()),
+          ev('library.upsert', 2, libraryV2(trackId: t2), entity: t2),
+        ]),
+      );
+      store.beginSnapshot();
+      await store.apply(
+        page([
+          ev('library.upsert', 2, libraryV2(trackId: t2), entity: t2),
+          ev('library.upsert', 3, const {}, entity: t1),
+        ], mode: SyncMode.snapshot),
+      );
+      expect(await track(t1), isNotNull, reason: 't1 may be inside the v3');
+      expect(await track(t2), isNotNull);
+    });
+
+    test('a snapshot with only unknown TYPES still sweeps', () async {
+      await store.apply(
+        page([
+          ev('library.upsert', 2, libraryV2()),
+          ev('library.upsert', 2, libraryV2(trackId: t2), entity: t2),
+        ]),
+      );
+      store.beginSnapshot();
+      await store.apply(
+        page([
+          ev('library.upsert', 2, libraryV2(trackId: t2), entity: t2),
+          ev('library.future', 1, const {}, entity: i1),
+        ], mode: SyncMode.snapshot),
+      );
+      expect(await track(t1), isNull);
+      expect(await track(t2), isNotNull);
     });
 
     test('complete snapshot sweeps cloud rows that no longer exist', () async {
@@ -610,7 +703,9 @@ void main() {
               next: 'c1',
               more: true,
             ),
-            'c1': page([ev('analysis.upsert', 9, analysisReady())], next: 'c2'),
+            'c1': page([
+              ev('analysis.upsert', 1, analysisReady(dimension: 3)),
+            ], next: 'c2'),
           }),
           cursors: cursors,
           applier: CloudLocalStore(db),
@@ -622,6 +717,27 @@ void main() {
         expect(await db.select(db.trackTable).get(), hasLength(1));
       },
     );
+
+    test('cursor advances over a page of unsupported events only', () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final cursors = _Cursors()..value = 'c0';
+      final engine = SyncEngine(
+        remote: _Remote({
+          'c0': page([
+            ev('analysis.upsert', 9, analysisReady()),
+            ev('library.future', 1, const {}),
+          ], next: 'c1'),
+        }),
+        cursors: cursors,
+        applier: CloudLocalStore(db),
+      );
+
+      await engine.run();
+
+      expect(cursors.value, 'c1');
+      expect(await db.select(db.trackTable).get(), isEmpty);
+    });
   });
 }
 

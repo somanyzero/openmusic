@@ -1,0 +1,330 @@
+{
+  "generated_at": "<timestamp>",
+  "sections": [
+    {
+      "chart": null,
+      "id": "continue_listening",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recent_library",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "shared_new",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recommended",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "popular",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_music_videos",
+        "data_source": null,
+        "freshness": "none",
+        "observed_at": null,
+        "provider": "youtube",
+        "provider_status": "NOT_CONFIGURED",
+        "ranking_basis": null,
+        "refreshed_at": null,
+        "region": "global"
+      },
+      "id": "youtube_top",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_songs",
+        "data_source": "operator_import",
+        "freshness": "fresh",
+        "observed_at": "<timestamp>",
+        "provider": "spotify",
+        "provider_status": "NEVER_SYNCED",
+        "ranking_basis": "synthetic spotify chart for tests",
+        "refreshed_at": "<timestamp>",
+        "region": "global"
+      },
+      "id": "spotify_top",
+      "items": [
+        {
+          "artists": [
+            "Artist 1"
+          ],
+          "availability": "shared_ready",
+          "chart": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-1",
+            "rank": 1
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-1>",
+            "kind": "shared_asset"
+          },
+          "provider_hint": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-1"
+          },
+          "reason": null,
+          "title": "Song 1"
+        },
+        {
+          "artists": [
+            "Artist 2"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-2",
+            "rank": 2
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-2>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-2"
+          },
+          "reason": null,
+          "title": "Song 2"
+        },
+        {
+          "artists": [
+            "Artist 3"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-3",
+            "rank": 3
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-3>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-3"
+          },
+          "reason": null,
+          "title": "Song 3"
+        },
+        {
+          "artists": [
+            "Artist 4"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-4",
+            "rank": 4
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-4>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-4"
+          },
+          "reason": null,
+          "title": "Song 4"
+        },
+        {
+          "artists": [
+            "Artist 5"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-5",
+            "rank": 5
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-5>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "spotify",
+            "provider_track_id": "spotify-5"
+          },
+          "reason": null,
+          "title": "Song 5"
+        }
+      ],
+      "next_cursor": null,
+      "status": "ok"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_tracks",
+        "data_source": "operator_import",
+        "freshness": "fresh",
+        "observed_at": "<timestamp>",
+        "provider": "soundcloud",
+        "provider_status": "NEVER_SYNCED",
+        "ranking_basis": "synthetic soundcloud chart for tests",
+        "refreshed_at": "<timestamp>",
+        "region": "global"
+      },
+      "id": "soundcloud_top",
+      "items": [
+        {
+          "artists": [
+            "Artist 1"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-1",
+            "rank": 1
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-6>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-1"
+          },
+          "reason": null,
+          "title": "Song 1"
+        },
+        {
+          "artists": [
+            "Artist 2"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-2",
+            "rank": 2
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-7>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-2"
+          },
+          "reason": null,
+          "title": "Song 2"
+        },
+        {
+          "artists": [
+            "Artist 3"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-3",
+            "rank": 3
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-8>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-3"
+          },
+          "reason": null,
+          "title": "Song 3"
+        },
+        {
+          "artists": [
+            "Artist 4"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-4",
+            "rank": 4
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-9>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-4"
+          },
+          "reason": null,
+          "title": "Song 4"
+        },
+        {
+          "artists": [
+            "Artist 5"
+          ],
+          "availability": "unknown",
+          "chart": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-5",
+            "rank": 5
+          },
+          "duration_ms": 180000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-10>",
+            "kind": "chart_entry"
+          },
+          "provider_hint": {
+            "provider": "soundcloud",
+            "provider_track_id": "soundcloud-5"
+          },
+          "reason": null,
+          "title": "Song 5"
+        }
+      ],
+      "next_cursor": null,
+      "status": "ok"
+    }
+  ],
+  "wave": {
+    "modes": {
+      "balanced": true,
+      "discover": true,
+      "my_library": true
+    }
+  }
+}

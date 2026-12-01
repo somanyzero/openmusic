@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:owlsonic/core/errors/failures/failure_platform_stub.dart'
     if (dart.library.io) 'package:owlsonic/core/errors/failures/failure_platform_io.dart';
@@ -8,6 +10,8 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 sealed class Failure implements Exception {
   const Failure();
+
+  static Failure fromException(Object error) => failureFromException(error);
 }
 
 class NetworkFailure extends Failure {
@@ -131,6 +135,7 @@ bool isYouTubeBotCheckMessage(String message) => message.contains('not a bot');
 
 Failure failureFromException(Object e) {
   if (e is Failure) return e;
+  if (e is TimeoutException) return const NetworkFailure();
   if (e is DioException) return _failureFromDio(e);
   if (e is YoutubeExplodeException) {
     return YouTubeFailure(botCheck: isYouTubeBotCheckMessage('$e'));
@@ -158,6 +163,7 @@ Failure _failureFromDio(DioException e) {
     case DioExceptionType.sendTimeout:
     case DioExceptionType.receiveTimeout:
     case DioExceptionType.connectionError:
+    case DioExceptionType.badCertificate:
       return const NetworkFailure();
     case DioExceptionType.badResponse:
       final code = e.response?.statusCode;
@@ -177,7 +183,6 @@ Failure _failureFromDio(DioException e) {
       }
       return RemoteServiceFailure('remote', statusCode: code);
     case DioExceptionType.cancel:
-    case DioExceptionType.badCertificate:
     case DioExceptionType.unknown:
       final inner = e.error;
       if (inner != null && inner is! DioException) {
@@ -202,6 +207,9 @@ extension FailureLocaleKey on Failure {
     NotFoundFailure() => LocaleKeys.errorNotFound,
     ConflictFailure() => LocaleKeys.snackErrorGeneric,
     UnsupportedSourceFailure() => LocaleKeys.errorUnsupportedLink,
+    UnsupportedMediaFailure(:final details)
+        when details.startsWith('SoundCloud') =>
+      LocaleKeys.errorSoundcloudUnavailable,
     UnsupportedMediaFailure() => LocaleKeys.errorUnsupportedMedia,
     RemoteServiceFailure() => LocaleKeys.errorProvider,
     RemoteAccessFailure() => LocaleKeys.errorRemoteAccess,

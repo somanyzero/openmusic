@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 
 import 'package:owlsonic/core/network/owlsonic/auth_token_store.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_exception.dart';
@@ -19,12 +22,16 @@ typedef TokenRefresher = Future<AuthTokens> Function(String refreshToken);
 ///   account data into another (e.g. after account A signs out and B signs
 ///   in while A's refresh is still in flight).
 class AuthSession {
-  AuthSession({required AuthTokenStore store, DateTime Function()? now})
-    : _store = store,
-      _now = now ?? (() => DateTime.now().toUtc());
+  AuthSession({
+    required AuthTokenStore store,
+    DateTime Function()? now,
+    this.refreshFailureCooldown = const Duration(seconds: 5),
+  }) : _store = store,
+       _now = now ?? (() => DateTime.now().toUtc());
 
   final AuthTokenStore _store;
   final DateTime Function() _now;
+  final Duration refreshFailureCooldown;
   final _changes = StreamController<AuthStatus>.broadcast();
 
   TokenRefresher? _refresher;
@@ -34,6 +41,9 @@ class AuthSession {
   int? _inflightEpoch;
   Future<void>? _restore;
   int _epoch = 0;
+  DateTime? _refreshCooldownUntil;
+  OwlSonicApiException? _refreshCooldownError;
+  int? _refreshCooldownEpoch;
 
   static final _zoneKey = Object();
 
@@ -42,6 +52,16 @@ class AuthSession {
   /// Identity of the current sign-in. Changes on every sign-in and sign-out,
   /// never on a token refresh of the same session.
   int get epoch => _epoch;
+
+  /// A one-way fingerprint of the stored credentials, null when signed out. It
+  /// differs between sign-ins, so something recorded for one session can be
+  /// told apart from another's after a restart; it moves on a token rotation.
+  String? get fingerprint {
+    final refresh = _tokens?.refreshToken;
+    return refresh == null
+        ? null
+        : sha256.convert(utf8.encode(refresh)).toString();
+  }
 
   /// True while [epoch] is still the signed-in session.
   bool isCurrent(int epoch) => _epoch == epoch && isSignedIn;
@@ -59,18 +79,38 @@ class AuthSession {
 
   void bindRefresher(TokenRefresher refresher) => _refresher = refresher;
 
-  Future<void> restore() => _restore ??= _doRestore();
+  Future<void> restore() {
+    final existing = _restore;
+    if (existing != null) return existing;
+    late final Future<void> run;
+    run = _doRestore(() {
+      if (identical(_restore, run)) _restore = null;
+    });
+    _restore = run;
+    return run;
+  }
 
-  Future<void> _doRestore() async {
+  Future<void> _doRestore(void Function() resetMemoized) async {
     final epoch = _epoch;
     AuthTokens? tokens;
     try {
       tokens = await _store.read();
+    } on AuthTokenStoreReadException {
+      // Transient keychain read failure (e.g. locked iOS background wake):
+      // keep status unknown so nothing purges local cloud rows, and allow the
+      // next restore() call to try again.
+      resetMemoized();
+      return;
     } catch (_) {
+      try {
+        await _store.clear();
+      } catch (_) {}
       tokens = null;
     }
     if (tokens != null && tokens.refreshExpired(_now())) {
-      await _store.clear();
+      try {
+        await _store.clear();
+      } catch (_) {}
       tokens = null;
     }
     // A sign-in or sign-out while reading the store wins over the stale read.
@@ -79,19 +119,46 @@ class AuthSession {
     _emit(tokens == null ? AuthStatus.signedOut : AuthStatus.signedIn);
   }
 
+  void _clearRefreshCooldown() {
+    _refreshCooldownUntil = null;
+    _refreshCooldownError = null;
+    _refreshCooldownEpoch = null;
+  }
+
   /// A new sign-in (login, registration, verification): starts a new epoch.
   Future<void> signIn(AuthTokens tokens) async {
-    _epoch++;
+    final epoch = ++_epoch;
+    _clearRefreshCooldown();
     _tokens = tokens;
-    await _persist();
-    _emit(AuthStatus.signedIn);
+    _restore = Future.value();
+    try {
+      await _persist();
+    } catch (_) {
+      if (_epoch == epoch && identical(_tokens, tokens)) {
+        _tokens = null;
+      }
+      rethrow;
+    }
+    if (_epoch == epoch) {
+      _emit(AuthStatus.signedIn);
+    }
   }
 
   Future<void> signOut() async {
-    _epoch++;
+    final epoch = ++_epoch;
+    _clearRefreshCooldown();
     _tokens = null;
-    await _persist();
-    _emit(AuthStatus.signedOut);
+    _restore = Future.value();
+    try {
+      await _persist();
+    } catch (_) {
+      // Even if platform secure storage fails to clear (e.g. locked keychain),
+      // the in-memory session must end so local cloud state is purged.
+    } finally {
+      if (_epoch == epoch) {
+        _emit(AuthStatus.signedOut);
+      }
+    }
   }
 
   /// Writes the in-memory credentials. Re-checks after the write so a store
@@ -114,14 +181,15 @@ class AuthSession {
     await restore();
     final tokens = _tokens;
     if (tokens == null) return null;
-    if (!tokens.accessExpiresSoon(_now())) return tokens.accessToken;
-    try {
-      return await _refreshOnce();
-    } on OwlSonicApiException catch (error) {
-      // Offline: send the current token; the request fails on its own terms.
-      if (_isTransient(error)) return _tokens?.accessToken;
-      rethrow;
+    final now = _now();
+    if (!tokens.accessExpiresSoon(now)) return tokens.accessToken;
+    if (_refreshCooldownEpoch == _epoch &&
+        _refreshCooldownUntil != null &&
+        _refreshCooldownError != null &&
+        now.isBefore(_refreshCooldownUntil!)) {
+      throw _refreshCooldownError!;
     }
+    return _refreshOnce();
   }
 
   /// Called after a 401 for [rejectedToken]. Concurrent callers share one
@@ -176,13 +244,25 @@ class AuthSession {
       // A sign-out or another sign-in during the refresh wins: the result
       // belongs to a session that no longer exists.
       if (_epoch != epoch || _tokens == null) return null;
+      _clearRefreshCooldown();
       _tokens = next;
       await _persist();
       if (_epoch != epoch) return null;
       _emit(AuthStatus.signedIn);
       return next.accessToken;
     } on OwlSonicApiException catch (error) {
-      if (_isTransient(error)) rethrow;
+      if (_isTransient(error)) {
+        if (_epoch == epoch) {
+          final retryAfter = error.retryAfter;
+          final wait = retryAfter != null && retryAfter > Duration.zero
+              ? retryAfter
+              : refreshFailureCooldown;
+          _refreshCooldownEpoch = epoch;
+          _refreshCooldownError = error;
+          _refreshCooldownUntil = _now().add(wait);
+        }
+        rethrow;
+      }
       // Only the session whose refresh token was rejected ends.
       if (_epoch == epoch) await signOut();
       return null;

@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "type": "artist",
+      "id": "0192f1a0-0000-7000-8000-0000000000a1",
+      "name": "Daft Punk",
+      "disambiguation": "French electronic duo"
+    },
+    {
+      "type": "artist",
+      "id": "0192f1a0-0000-7000-8000-0000000000a2",
+      "name": "Daft Punk Tribute",
+      "disambiguation": null
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false,
+  "provider_status": [
+    {
+      "provider": "musicbrainz",
+      "status": "ok"
+    }
+  ]
+}

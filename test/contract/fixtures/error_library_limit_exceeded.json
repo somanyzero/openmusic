@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "LIBRARY_LIMIT_EXCEEDED",
+    "message": "The library item limit was reached",
+    "request_id": "<uuid-9>",
+    "retryable": false
+  }
+}

@@ -283,9 +283,10 @@ void main() {
 
   group('YouTube ranged audio fetch', () {
     late HttpServer server;
-    final audio = List<int>.generate(2500, (i) => i % 251);
+    var audio = List<int>.generate(2500, (i) => i % 251);
     final requests = <String>[];
     var forbidden = false;
+    int? maxAllowedRange;
 
     HttpOverrides? previousOverrides;
 
@@ -293,18 +294,22 @@ void main() {
       // The Flutter test binding answers every real HTTP request with 400.
       previousOverrides = HttpOverrides.current;
       HttpOverrides.global = null;
+      audio = List<int>.generate(2500, (i) => i % 251);
       requests.clear();
       forbidden = false;
+      maxAllowedRange = null;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       server.listen((request) async {
         final range =
             request.uri.queryParameters['range'] ??
             request.headers.value('range')?.replaceFirst('bytes=', '');
         requests.add(range ?? 'none');
-        if (forbidden) {
+        final parts = range!.split('-').map(int.parse).toList();
+        final requestedLength = parts[1] - parts[0] + 1;
+        if (forbidden ||
+            (maxAllowedRange != null && requestedLength > maxAllowedRange!)) {
           request.response.statusCode = 403;
         } else {
-          final parts = range!.split('-').map(int.parse).toList();
           request.response.statusCode = 206;
           request.response.add(audio.sublist(parts[0], parts[1] + 1));
         }
@@ -349,6 +354,45 @@ void main() {
       expect(sink.bytes, audio);
       expect(requests, ['0-1999', '2000-2499']);
     });
+
+    test('defaults to 512 KB range chunks for Android-client URLs', () async {
+      audio = List<int>.generate(700 * 1024, (i) => i % 251);
+      final sink = _MemorySink();
+      await YoutubeTrackSource().fetchAudio(
+        'id',
+        url(client: 'ANDROID'),
+        audio.length,
+        sink,
+        null,
+      );
+
+      expect(sink.bytes, audio);
+      expect(requests, ['0-524287', '524288-716799']);
+    });
+
+    test(
+      'halves chunk size and retries when 403 rejects large range',
+      () async {
+        audio = List<int>.generate(600 * 1024, (i) => i % 251);
+        maxAllowedRange = 256 * 1024;
+        final sink = _MemorySink();
+        await YoutubeTrackSource().fetchAudio(
+          'id',
+          url(client: 'ANDROID'),
+          audio.length,
+          sink,
+          null,
+        );
+
+        expect(sink.bytes, audio);
+        expect(requests, [
+          '0-524287',
+          '0-262143',
+          '262144-524287',
+          '524288-614399',
+        ]);
+      },
+    );
 
     test('a 403 gives up on the client at once', () async {
       forbidden = true;

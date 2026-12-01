@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart';
 import 'package:owlsonic/core/services/music_analysis/music_analysis_model_registry.dart';
 import 'package:owlsonic/layers/domain/entities/mood_map.dart';
 import 'package:owlsonic/layers/domain/entities/music_analysis.dart';
@@ -67,22 +70,22 @@ class MoodMapRepositoryImpl implements MoodMapRepository {
   }
 
   @override
-  Stream<void> watchChanges() => database
-      .customSelect(
-        '''
-SELECT e.id, p.updated_at, t.audio_revision, t.content_identity
-FROM track_emotion_analysis_table e
-JOIN track_table t ON t.id = e.track_id
-LEFT JOIN personal_mood_adjustment_table p ON p.track_id = e.track_id
-''',
-        readsFrom: {
-          database.trackEmotionAnalysisTable,
-          database.personalMoodAdjustmentTable,
-          database.trackTable,
-        },
-      )
-      .watch()
-      .map((_) {});
+  Stream<void> watchChanges() => Stream.multi((controller) {
+    final sub = database
+        .tableUpdates(
+          TableUpdateQuery.onAllTables([
+            database.trackEmotionAnalysisTable,
+            database.personalMoodAdjustmentTable,
+            database.trackTable,
+          ]),
+        )
+        .listen(
+          (_) => controller.add(null),
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+    controller.onCancel = sub.cancel;
+  }, isBroadcast: true);
 
   @override
   Future<void> savePersonalPosition(PersonalMoodAdjustment adjustment) async {

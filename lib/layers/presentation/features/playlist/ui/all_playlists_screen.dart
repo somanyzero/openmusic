@@ -9,6 +9,7 @@ import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/playlist.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist/playlist_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization.dart';
+import 'package:owlsonic/layers/presentation/features/playlist/ui/playlist_archive_screen.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/playlist_cover.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/sheets/create_playlist_sheet.dart';
 
@@ -17,19 +18,24 @@ class AllPlaylistsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final desktop = AppLayout.isDesktopPlatform;
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
         backgroundColor: AppColors.bg,
-        title: Text(
-          context.tr('allPlaylists.title'),
-          style: GoogleFonts.outfit(
-            fontSize: 24,
-            fontWeight: FontWeight.w700,
-            color: AppColors.text,
-          ),
-        ),
+        automaticallyImplyLeading: !desktop,
+        title: Text(context.tr('allPlaylists.title'), style: AppText.display2),
         actions: [
+          IconButton(
+            key: const ValueKey('playlists-archive-button'),
+            tooltip: context.tr('smartCleanup.archiveTitle'),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const PlaylistArchiveScreen(),
+              ),
+            ),
+            icon: const Icon(Icons.inventory_2_outlined, color: AppColors.text),
+          ),
           IconButton(
             onPressed: () => showCreatePlaylist(context),
             icon: const Icon(Icons.add, color: AppColors.text),

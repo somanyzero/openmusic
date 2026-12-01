@@ -1,0 +1,17 @@
+{
+  "error": {
+    "code": "INVALID_REQUEST",
+    "details": [
+      {
+        "loc": [
+          "path",
+          "asset_id"
+        ],
+        "type": "uuid_parsing"
+      }
+    ],
+    "message": "Request validation failed",
+    "request_id": "<uuid-10>",
+    "retryable": false
+  }
+}

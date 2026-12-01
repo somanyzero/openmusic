@@ -13,6 +13,7 @@ import 'package:owlsonic/core/app_router/app_shell.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/artist.dart';
+import 'package:owlsonic/layers/domain/entities/download_track_task.dart';
 import 'package:owlsonic/layers/domain/entities/import_candidate.dart';
 import 'package:owlsonic/layers/domain/entities/playlist.dart';
 import 'package:owlsonic/layers/domain/entities/resolved_track_input.dart';
@@ -20,8 +21,10 @@ import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
 import 'package:owlsonic/layers/domain/entities/track_preview.dart';
 import 'package:owlsonic/layers/presentation/features/account/bloc/cloud_session_cubit.dart';
+import 'package:owlsonic/layers/presentation/features/catalog/bloc/catalog_search_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/desktop_shell/ui/desktop_player_bar.dart';
 import 'package:owlsonic/layers/presentation/features/desktop_shell/ui/desktop_shell.dart';
+import 'package:owlsonic/layers/presentation/features/desktop_shell/ui/desktop_sidebar.dart';
 import 'package:owlsonic/layers/presentation/features/history/bloc/history/history_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/home/ui/desktop_home.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/bloc/import_workspace/import_workspace_cubit.dart';
@@ -30,8 +33,14 @@ import 'package:owlsonic/layers/presentation/features/wave/bloc/wave_readiness_c
 import 'package:owlsonic/layers/presentation/features/import_music/ui/desktop/desktop_import_workspace.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist/playlist_bloc.dart';
+import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist_detail/playlist_detail_bloc.dart';
+import 'package:owlsonic/layers/presentation/features/playlist/ui/playlist_screen.dart';
+import 'package:owlsonic/layers/presentation/features/playlist/ui/widgets/sheets/create_playlist_sheet.dart';
+import 'package:owlsonic/layers/presentation/features/search/bloc/search/search_bloc.dart';
+import 'package:owlsonic/layers/presentation/features/search/ui/search_screen.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/add_track/add_track_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
+import 'package:owlsonic/layers/presentation/shared/blocs/download_status/download_status_cubit.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/music_analysis_status/music_analysis_status_cubit.dart';
 import 'package:owlsonic/layers/presentation/shared/models/ui_error.dart';
 import 'package:owlsonic/core/di/di.dart';
@@ -166,6 +175,197 @@ void main() {
       expect(find.text('NOW PLAYING'), findsNothing);
       expect(tester.takeException(), isNull);
     }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+    _test(
+      'search opens as an inline workspace tab via sidebar or Cmd+K without a modal Dialog',
+      (tester) async {
+        await getIt.reset();
+        getIt.registerFactory<ImportWorkspaceCubit>(() => _FakeImportCubit());
+        await _pumpShell(tester, const Size(1440, 900));
+
+        // Click Search in sidebar -> switches workspace inline, no modal Dialog
+        await tester.tap(find.byKey(const ValueKey('sidebar-search')));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SearchScreen), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(DesktopPlayerBar), findsOneWidget);
+        expect(
+          tester
+              .widget<SidebarNavItem>(
+                find.byKey(const ValueKey('sidebar-search')),
+              )
+              .selected,
+          isTrue,
+        );
+
+        // Type query, press Escape once to clear, press Escape again to unfocus
+        final inputFinder = find.byKey(const ValueKey('search-input-field'));
+        expect(inputFinder, findsOneWidget);
+        await tester.enterText(inputFinder, 'frank ocean');
+        await tester.pump();
+        expect(find.text('frank ocean'), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pump();
+        expect(tester.widget<TextField>(inputFinder).controller!.text, isEmpty);
+
+        // Navigate back to Home, then press Cmd+K -> jumps straight to inline Search
+        await tester.tap(find.text('Home'));
+        await tester.pumpAndSettle();
+        expect(find.byType(SearchScreen), findsNothing);
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SearchScreen), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(
+          tester.widget<TextField>(inputFinder).focusNode!.hasFocus,
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    _test(
+      'new playlist opens an inline sidebar composer, cancels on Esc, and navigates on Enter without a modal Dialog',
+      (tester) async {
+        await getIt.reset();
+        getIt.registerFactory<ImportWorkspaceCubit>(() => _FakeImportCubit());
+        final playlistBloc = _FakePlaylistBloc(const PlaylistLoaded([]));
+        await _pumpShell(
+          tester,
+          const Size(1440, 900),
+          playlistBloc: playlistBloc,
+        );
+
+        final inlineInput = find.byKey(
+          const ValueKey('sidebar-inline-playlist-input'),
+        );
+        expect(inlineInput, findsNothing);
+
+        // Trigger via showCreatePlaylist from the workspace (same as Home / AllPlaylists)
+        final pageContext = tester.element(find.text('page'));
+        await showCreatePlaylist(pageContext);
+        await tester.pumpAndSettle();
+
+        expect(find.byType(Dialog), findsNothing);
+        expect(inlineInput, findsOneWidget);
+
+        // Escape cancels and collapses inline input
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(inlineInput, findsNothing);
+
+        // Open via sidebar "New playlist" item, type name, and submit
+        await tester.tap(find.byKey(const ValueKey('sidebar-new-playlist')));
+        await tester.pumpAndSettle();
+        expect(inlineInput, findsOneWidget);
+
+        await tester.enterText(inlineInput, 'Late Night Synth');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+
+        expect(playlistBloc.created, hasLength(1));
+        expect(playlistBloc.created.single.name, 'Late Night Synth');
+        expect(inlineInput, findsNothing);
+        expect(
+          find.text('playlist:${playlistBloc.created.single.id}'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+  });
+
+  group('desktop playlist', () {
+    _test(
+      'empty playlist renders inline Add Tracks with live filter and inline title rename without modal Dialogs',
+      (tester) async {
+        await _setSize(tester, const Size(1440, 900));
+        final t1 = _track('t1', 'Nights');
+        final t2 = _track('t2', 'Bound 2');
+        final detailBloc = _FakePlaylistDetailBloc(
+          PlaylistDetailLoaded(
+            playlist: Playlist(
+              id: 'pl-1',
+              name: 'tybe',
+              trackIds: const [],
+              createdAt: DateTime(2026, 1, 1),
+            ),
+            tracks: const [],
+          ),
+        );
+        addTearDown(detailBloc.close);
+
+        await tester.pumpWidget(
+          MultiBlocProvider(
+            providers: [
+              BlocProvider<PlayerBloc>.value(
+                value: _FakePlayerBloc(PlayerState()),
+              ),
+              BlocProvider<PlaylistDetailBloc>.value(value: detailBloc),
+              BlocProvider<TrackBloc>.value(
+                value: _FakeTrackBloc(TrackLoaded([t1, t2])),
+              ),
+              BlocProvider<MusicAnalysisStatusCubit>.value(
+                value: _FakeAnalysisCubit(),
+              ),
+              BlocProvider<DownloadStatusCubit>.value(
+                value: _FakeDownloadStatusCubit(),
+              ),
+            ],
+            child: _app((_) => const PlaylistScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Empty playlist immediately renders inline add-tracks section without Dialog
+        expect(find.byType(Dialog), findsNothing);
+        expect(
+          find.byKey(const ValueKey('playlist-inline-add-section')),
+          findsOneWidget,
+        );
+        expect(find.text('Nights'), findsOneWidget);
+        expect(find.text('Bound 2'), findsOneWidget);
+
+        // Live filter narrows down available tracks
+        final filterInput = find.byKey(
+          const ValueKey('playlist-inline-filter-input'),
+        );
+        await tester.enterText(filterInput, 'bound');
+        await tester.pump();
+        expect(find.text('Nights'), findsNothing);
+        expect(find.text('Bound 2'), findsOneWidget);
+
+        // Clicking Add adds the track inline without opening any modal
+        await tester.tap(find.byKey(const ValueKey('playlist-inline-add-t2')));
+        await tester.pumpAndSettle();
+        expect(detailBloc.addedTracks.single.id, 't2');
+        expect(find.byType(Dialog), findsNothing);
+
+        // Clicking the playlist title opens inline header editor (no modal)
+        await tester.tap(find.byKey(const ValueKey('playlist-header-title')));
+        await tester.pumpAndSettle();
+        final nameInput = find.byKey(
+          const ValueKey('playlist-inline-name-input'),
+        );
+        expect(nameInput, findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+
+        await tester.enterText(nameInput, 'Blonde Vibes');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(detailBloc.renamedTo, ['Blonde Vibes']);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
   });
 
   group('desktop home', () {
@@ -491,9 +691,13 @@ Future<void> _pumpShell(
   Size size, {
   PlayerState? player,
   List<PlaylistSummary> playlists = const [],
+  _FakePlaylistBloc? playlistBloc,
   int trackCount = 0,
 }) async {
   await _setSize(tester, size);
+  final activePlaylistBloc =
+      playlistBloc ?? _FakePlaylistBloc(PlaylistLoaded(playlists));
+  addTearDown(activePlaylistBloc.close);
   final router = GoRouter(
     initialLocation: '/${AppRouterNames.home}',
     routes: [
@@ -505,6 +709,18 @@ Future<void> _pumpShell(
             name: AppRouterNames.home,
             builder: (context, state) => const Text('page'),
           ),
+          GoRoute(
+            path: '/${AppRouterNames.search}',
+            name: AppRouterNames.search,
+            builder: (context, state) =>
+                SearchScreen(catalog: _FakeCatalogSearchCubit()),
+          ),
+          GoRoute(
+            path: '/${AppRouterNames.playlist}/:id',
+            name: AppRouterNames.playlist,
+            builder: (context, state) =>
+                Text('playlist:${state.pathParameters['id']}'),
+          ),
         ],
       ),
     ],
@@ -515,9 +731,8 @@ Future<void> _pumpShell(
         BlocProvider<PlayerBloc>.value(
           value: _FakePlayerBloc(player ?? PlayerState()),
         ),
-        BlocProvider<PlaylistBloc>.value(
-          value: _FakePlaylistBloc(PlaylistLoaded(playlists)),
-        ),
+        BlocProvider<PlaylistBloc>.value(value: activePlaylistBloc),
+        BlocProvider<SearchBloc>.value(value: _FakeSearchBloc()),
         BlocProvider<TrackBloc>.value(
           value: _FakeTrackBloc(
             TrackLoaded([
@@ -611,11 +826,52 @@ class _FakePlayerBloc extends Fake implements PlayerBloc {
 
 class _FakePlaylistBloc extends Fake implements PlaylistBloc {
   _FakePlaylistBloc(this._state);
-  final PlaylistState _state;
+  PlaylistState _state;
+  final _controller = StreamController<PlaylistState>.broadcast();
+  final List<Playlist> created = [];
+
   @override
   PlaylistState get state => _state;
   @override
-  Stream<PlaylistState> get stream => const Stream.empty();
+  Stream<PlaylistState> get stream => _controller.stream;
+  @override
+  void add(PlaylistEvent event) {
+    if (event is CreatePlaylistEvent) {
+      created.add(event.playlist);
+      final current = _state is PlaylistLoaded
+          ? (_state as PlaylistLoaded).playlists
+          : const <PlaylistSummary>[];
+      final summary = _playlist(event.playlist.id, event.playlist.name);
+      _state = PlaylistLoaded([
+        summary,
+        ...current,
+      ], completedOperationId: event.playlist.id);
+      _controller.add(_state);
+    }
+  }
+
+  @override
+  Future<void> close() => _controller.close();
+}
+
+class _FakeSearchBloc extends Fake implements SearchBloc {
+  @override
+  SearchState get state => const SearchInitial();
+  @override
+  Stream<SearchState> get stream => const Stream.empty();
+  @override
+  void add(SearchEvent event) {}
+  @override
+  Future<void> close() async {}
+}
+
+class _FakeCatalogSearchCubit extends Fake implements CatalogSearchCubit {
+  @override
+  CatalogSearchState get state => const CatalogSearchState();
+  @override
+  Stream<CatalogSearchState> get stream => const Stream.empty();
+  @override
+  void queryChanged(String raw) {}
   @override
   Future<void> close() async {}
 }
@@ -700,6 +956,64 @@ class _FakeAddTrackBloc extends Fake implements AddTrackBloc {
   Stream<AddTrackState> get stream => const Stream.empty();
   @override
   void add(AddTrackEvent event) {}
+  @override
+  Future<void> close() async {}
+}
+
+class _FakePlaylistDetailBloc extends Fake implements PlaylistDetailBloc {
+  _FakePlaylistDetailBloc(this._state);
+  PlaylistDetailLoaded _state;
+  final _controller = StreamController<PlaylistDetailState>.broadcast();
+  final List<Track> addedTracks = [];
+  final List<String> renamedTo = [];
+
+  @override
+  PlaylistDetailState get state => _state;
+  @override
+  Stream<PlaylistDetailState> get stream => _controller.stream;
+  @override
+  void add(PlaylistDetailEvent event) {
+    if (event is PlaylistDetailAddTrack) {
+      addedTracks.add(event.track);
+      final updatedTracks = [..._state.tracks, event.track];
+      _state = PlaylistDetailLoaded(
+        playlist: Playlist(
+          id: _state.playlist.id,
+          name: _state.playlist.name,
+          description: _state.playlist.description,
+          imageUrl: _state.playlist.imageUrl,
+          trackIds: [for (final t in updatedTracks) t.id],
+          createdAt: _state.playlist.createdAt,
+        ),
+        tracks: updatedTracks,
+      );
+      _controller.add(_state);
+    } else if (event is PlaylistDetailRename) {
+      renamedTo.add(event.name);
+      _state = PlaylistDetailLoaded(
+        playlist: Playlist(
+          id: _state.playlist.id,
+          name: event.name,
+          description: event.description,
+          imageUrl: event.imageUrl,
+          trackIds: _state.playlist.trackIds,
+          createdAt: _state.playlist.createdAt,
+        ),
+        tracks: _state.tracks,
+      );
+      _controller.add(_state);
+    }
+  }
+
+  @override
+  Future<void> close() => _controller.close();
+}
+
+class _FakeDownloadStatusCubit extends Fake implements DownloadStatusCubit {
+  @override
+  Map<String, DownloadTrackTask> get state => const {};
+  @override
+  Stream<Map<String, DownloadTrackTask>> get stream => const Stream.empty();
   @override
   Future<void> close() async {}
 }

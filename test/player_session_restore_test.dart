@@ -363,11 +363,19 @@ class _FakeAudioPlayer implements AudioPlayerPort {
 
   @override
   Future<void> removeQueueItemsAt(List<int> indices) async {
-    final descending = indices.toSet().toList()
+    final unique = indices.toSet();
+    final removedBefore = unique.where((i) => i < initialIndex).length;
+    final descending = unique.toList()
       ..sort((left, right) => right.compareTo(left));
     for (final index in descending) {
       if (index >= 0 && index < queue.length) queue.removeAt(index);
     }
+    if (queue.isEmpty) {
+      initialIndex = 0;
+    } else {
+      initialIndex = (initialIndex - removedBefore).clamp(0, queue.length - 1);
+    }
+    _index.add(initialIndex);
   }
 
   @override
@@ -397,7 +405,11 @@ class _FakeAudioPlayer implements AudioPlayerPort {
   }
 
   @override
-  Future<void> seek(Duration position) async => _position.add(position);
+  Future<void> seek(Duration position) async {
+    initialPosition = position;
+    _position.add(position);
+  }
+
   @override
   Future<void> seekToIndex(int index) async {
     initialIndex = index;

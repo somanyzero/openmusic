@@ -1,7 +1,20 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:owlsonic/core/utils/secure_storage_options.dart';
+
+/// Thrown when the OS secure store cannot be read (e.g. locked iOS keychain on
+/// a background wake). Distinct from `null` (no stored credentials) so callers
+/// never mistake a transient read failure for a sign-out.
+class AuthTokenStoreReadException implements Exception {
+  const AuthTokenStoreReadException([this.cause]);
+
+  final Object? cause;
+
+  @override
+  String toString() => 'AuthTokenStoreReadException(${cause.runtimeType})';
+}
 
 class AuthTokens {
   const AuthTokens({
@@ -77,19 +90,32 @@ abstract interface class AuthTokenStore {
 class SecureAuthTokenStore implements AuthTokenStore {
   SecureAuthTokenStore({FlutterSecureStorage? storage})
     : _storage =
-          storage ?? const FlutterSecureStorage(mOptions: macOsKeychainOptions);
+          storage ??
+          const FlutterSecureStorage(
+            iOptions: IOSOptions(
+              accessibility: KeychainAccessibility.first_unlock_this_device,
+            ),
+            mOptions: macOsKeychainOptions,
+          );
 
   static const _key = 'owlsonic_auth_tokens_v1';
   final FlutterSecureStorage _storage;
 
   @override
   Future<AuthTokens?> read() async {
-    final value = await _storage.read(key: _key);
+    final String? value;
+    try {
+      value = await _storage.read(key: _key);
+    } on PlatformException catch (error, stackTrace) {
+      Error.throwWithStackTrace(AuthTokenStoreReadException(error), stackTrace);
+    }
     if (value == null || value.isEmpty) return null;
     try {
       return AuthTokens.fromJson(jsonDecode(value) as Map<String, dynamic>);
     } catch (_) {
-      await clear();
+      try {
+        await clear();
+      } catch (_) {}
       return null;
     }
   }

@@ -1,5 +1,8 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
+
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class AppColors {
@@ -61,9 +64,58 @@ class AppColors {
 class AppText {
   AppText._();
 
+  static final bool _inFlutterTest =
+      !kIsWeb && Platform.environment.containsKey('FLUTTER_TEST');
+
+  static TextStyle _outfit({
+    double? fontSize,
+    FontWeight? fontWeight,
+    double? letterSpacing,
+    double? height,
+    Color? color,
+  }) => _inFlutterTest
+      ? TextStyle(
+          fontFamily: 'Outfit',
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          letterSpacing: letterSpacing,
+          height: height,
+          color: color,
+        )
+      : GoogleFonts.outfit(
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          letterSpacing: letterSpacing,
+          height: height,
+          color: color,
+        );
+
+  static TextStyle _figtree({
+    double? fontSize,
+    FontWeight? fontWeight,
+    double? letterSpacing,
+    double? height,
+    Color? color,
+  }) => _inFlutterTest
+      ? TextStyle(
+          fontFamily: 'Figtree',
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          letterSpacing: letterSpacing,
+          height: height,
+          color: color,
+        )
+      : GoogleFonts.figtree(
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          letterSpacing: letterSpacing,
+          height: height,
+          color: color,
+        );
+
   // ── Display (Outfit) ──────────────────────────────────────
   /// 32px / w800 — главный заголовок экрана (Wave, Library…)
-  static TextStyle get display1 => GoogleFonts.outfit(
+  static final TextStyle display1 = _outfit(
     fontSize: 32,
     fontWeight: FontWeight.w800,
     letterSpacing: -1.0,
@@ -72,7 +124,7 @@ class AppText {
   );
 
   /// 24px / w700 — заголовки секций, названия треков в Now Playing
-  static TextStyle get display2 => GoogleFonts.outfit(
+  static final TextStyle display2 = _outfit(
     fontSize: 24,
     fontWeight: FontWeight.w700,
     letterSpacing: -0.5,
@@ -81,7 +133,7 @@ class AppText {
   );
 
   /// 18px / w700 — название трека в плеере
-  static TextStyle get display3 => GoogleFonts.outfit(
+  static final TextStyle display3 = _outfit(
     fontSize: 18,
     fontWeight: FontWeight.w700,
     letterSpacing: -0.3,
@@ -90,35 +142,35 @@ class AppText {
 
   // ── Body (Figtree) ────────────────────────────────────────
   /// 14px / w500 — основной текст списков
-  static TextStyle get bodyL => GoogleFonts.figtree(
+  static final TextStyle bodyL = _figtree(
     fontSize: 14,
     fontWeight: FontWeight.w500,
     color: AppColors.text,
   );
 
   /// 13px / w400 — имя артиста, вторичные строки
-  static TextStyle get bodyM => GoogleFonts.figtree(
+  static final TextStyle bodyM = _figtree(
     fontSize: 13,
     fontWeight: FontWeight.w400,
     color: AppColors.textSub,
   );
 
   /// 12px / w400 — chip-лейблы (seeds)
-  static TextStyle get bodyS => GoogleFonts.figtree(
+  static final TextStyle bodyS = _figtree(
     fontSize: 12,
     fontWeight: FontWeight.w400,
     color: AppColors.text,
   );
 
   /// 11px / w400 — длительность, метаданные
-  static TextStyle get bodyXS => GoogleFonts.figtree(
+  static final TextStyle bodyXS = _figtree(
     fontSize: 11,
     fontWeight: FontWeight.w400,
     color: AppColors.muted,
   );
 
   /// 10px / w600 uppercase — лейблы секций ("NOW PLAYING", "SEEDS")
-  static TextStyle get label => GoogleFonts.figtree(
+  static final TextStyle label = _figtree(
     fontSize: 10,
     fontWeight: FontWeight.w600,
     letterSpacing: 1.6,
@@ -126,7 +178,7 @@ class AppText {
   );
 
   /// 9px / w700 uppercase — nav labels, микро-метки
-  static TextStyle get labelXS => GoogleFonts.figtree(
+  static final TextStyle labelXS = _figtree(
     fontSize: 9,
     fontWeight: FontWeight.w700,
     letterSpacing: 1.2,
@@ -171,9 +223,9 @@ class AppRadius {
   static const double xl = 28.0; // bottom sheet
   static const double pill = 100.0; // полностью округлый (chips, кнопки)
 
-  static BorderRadius get cardBR => BorderRadius.circular(l);
-  static BorderRadius get chipBR => BorderRadius.circular(pill);
-  static BorderRadius get coverBR => BorderRadius.circular(s);
+  static final BorderRadius cardBR = BorderRadius.circular(l);
+  static final BorderRadius chipBR = BorderRadius.circular(pill);
+  static final BorderRadius coverBR = BorderRadius.circular(s);
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -225,11 +277,21 @@ class AppAnim {
   ); // переходы экранов
   static const Duration slow = Duration(milliseconds: 500); // page load stagger
 
+  // Единые десктопные тайминги
+  static const Duration desktopTab = Duration(milliseconds: 140);
+  static const Duration desktopPush = Duration(milliseconds: 180);
+  static const Duration desktopPushReverse = Duration(milliseconds: 120);
+  static const Duration desktopModal = Duration(milliseconds: 180);
+  static const Duration desktopModalReverse = Duration(milliseconds: 130);
+  static const Duration desktopPanel = Duration(milliseconds: 180);
+
   // Кривые
   static const Curve enter = Curves.easeOut; // элементы появляются
   static const Curve exit = Curves.easeIn; // исчезают
   static const Curve spring = Curves.easeOutBack; // упругий вход
   static const Curve toggle = Curves.easeInOut; // chip toggle
+  static const Curve desktopCurve = Curves.easeOutCubic;
+  static const Curve desktopExitCurve = Curves.easeInCubic;
 
   // Stagger delay для списков (умножь на индекс)
   static Duration stagger(int index) => Duration(milliseconds: 60 + index * 40);
@@ -271,10 +333,13 @@ class AppTheme {
 
   static ThemeData get dark {
     return ThemeData.dark().copyWith(
-      appBarTheme: const AppBarTheme(
+      appBarTheme: AppBarTheme(
         backgroundColor: AppColors.bg,
         surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
         elevation: 0,
+        centerTitle: false,
+        titleTextStyle: AppText.display2,
       ),
       scaffoldBackgroundColor: AppColors.bg,
       colorScheme: const ColorScheme.dark(
@@ -381,15 +446,47 @@ class AppTheme {
         labelTextStyle: WidgetStateProperty.all(AppText.labelXS),
       ),
 
-      // Page transitions — slide up (snappy)
+      // Page transitions — Cupertino on mobile, unified fade + micro-rise on desktop
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: CupertinoPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: DesktopPageTransitionsBuilder(),
+          TargetPlatform.windows: DesktopPageTransitionsBuilder(),
+          TargetPlatform.linux: DesktopPageTransitionsBuilder(),
         },
+      ),
+    );
+  }
+}
+
+/// Unified desktop route transition for imperative `Navigator.push` routes so
+/// nothing on macOS/Windows/Linux ever slides sideways like an iOS screen.
+class DesktopPageTransitionsBuilder extends PageTransitionsBuilder {
+  const DesktopPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: AppAnim.desktopCurve,
+      reverseCurve: AppAnim.desktopExitCurve,
+    );
+    final slide = Tween<Offset>(
+      begin: const Offset(0, 0.012),
+      end: Offset.zero,
+    ).animate(curved);
+    return ColoredBox(
+      color: AppColors.bg,
+      child: FadeTransition(
+        opacity: curved,
+        child: SlideTransition(position: slide, child: child),
       ),
     );
   }

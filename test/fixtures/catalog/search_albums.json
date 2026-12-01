@@ -1,0 +1,26 @@
+{
+  "items": [
+    {
+      "type": "album",
+      "id": "0192f1a0-0000-7000-8000-0000000000b1",
+      "title": "Discovery",
+      "artist_byline": "Daft Punk",
+      "album_type": "Album"
+    },
+    {
+      "type": "album",
+      "id": "0192f1a0-0000-7000-8000-0000000000b2",
+      "title": "Discovery Live",
+      "artist_byline": null,
+      "album_type": null
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false,
+  "provider_status": [
+    {
+      "provider": "musicbrainz",
+      "status": "ok"
+    }
+  ]
+}

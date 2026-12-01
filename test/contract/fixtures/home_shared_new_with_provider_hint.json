@@ -1,0 +1,86 @@
+{
+  "generated_at": "<timestamp>",
+  "sections": [
+    {
+      "chart": null,
+      "id": "continue_listening",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recent_library",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "shared_new",
+      "items": [
+        {
+          "artists": [
+            "a"
+          ],
+          "availability": "shared_ready",
+          "chart": null,
+          "duration_ms": null,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-3>",
+            "kind": "shared_asset"
+          },
+          "provider_hint": {
+            "provider": "fixture",
+            "provider_track_id": "fx-near"
+          },
+          "reason": null,
+          "title": "t"
+        },
+        {
+          "artists": [
+            "a"
+          ],
+          "availability": "shared_ready",
+          "chart": null,
+          "duration_ms": null,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-4>",
+            "kind": "shared_asset"
+          },
+          "provider_hint": {
+            "provider": "fixture",
+            "provider_track_id": "fx-seed"
+          },
+          "reason": null,
+          "title": "t"
+        }
+      ],
+      "next_cursor": null,
+      "status": "ok"
+    },
+    {
+      "chart": null,
+      "id": "recommended",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "popular",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    }
+  ],
+  "wave": {
+    "modes": {
+      "balanced": true,
+      "discover": true,
+      "my_library": true
+    }
+  }
+}

@@ -1,4 +1,13 @@
+import 'dart:typed_data';
+
 import 'package:equatable/equatable.dart';
+
+List<double> _compactEmbeddingVector(List<double> vector) {
+  if (vector is Float32List) {
+    return Float32List.fromList(vector).asUnmodifiableView();
+  }
+  return Float64List.fromList(vector).asUnmodifiableView();
+}
 
 enum TrackEmbeddingModality { audio, lyrics, collaborative }
 
@@ -99,7 +108,7 @@ class TrackEmbedding extends Equatable {
       dtype: dtype,
       normalized: normalized,
       dimensions: dimensions,
-      vector: List<double>.unmodifiable(vector),
+      vector: _compactEmbeddingVector(vector),
       createdAt: createdAt,
     );
   }

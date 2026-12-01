@@ -146,16 +146,13 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(find.byKey(const ValueKey('wave-card')), findsOneWidget);
         expect(find.text('First song'), findsOneWidget);
-        // Wide windows use the free space beside Wave for Library and
-        // History; narrow ones keep them as chips below it.
-        final panel = find.byKey(const ValueKey('desktop-library-panel'));
-        if (size.width >= 1000) {
-          expect(panel, findsOneWidget);
-          final wave = tester.getRect(find.byKey(const ValueKey('wave-card')));
-          expect(tester.getRect(panel).left, greaterThan(wave.right));
-        } else {
-          expect(panel, findsNothing);
-        }
+        expect(
+          find.byKey(const ValueKey('home-explore-music')),
+          findsOneWidget,
+        );
+        // Full-width Hero Wave card owns the top of Desktop Home; duplicate
+        // Library/History shortcut panel is removed since sidebar covers them.
+        expect(find.byKey(const ValueKey('desktop-library-panel')), findsNothing);
       });
     }
   });

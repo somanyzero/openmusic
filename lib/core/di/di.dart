@@ -1,12 +1,62 @@
+import 'package:owlsonic/core/services/playback/availability_lookup.dart';
+import 'package:owlsonic/core/services/playback/catalog_query_stream_resolver.dart';
+import 'package:owlsonic/core/services/connected_accounts/connected_account_sync_service.dart';
+import 'package:owlsonic/core/services/connected_accounts/connectors/soundcloud_account_connector.dart';
+import 'package:owlsonic/core/services/connected_accounts/connectors/spotify_account_connector.dart';
+import 'package:owlsonic/core/services/connected_accounts/connectors/yandex_music_account_connector.dart';
+import 'package:owlsonic/layers/data/datasources/local/connected_accounts/connected_accounts_drift_store.dart';
+import 'package:owlsonic/layers/domain/entities/connected_accounts/connected_account_models.dart';
+import 'package:owlsonic/core/services/ingestion/publication_status_service.dart';
+import 'package:owlsonic/core/services/recommendation/similar_shared_service.dart';
+import 'package:owlsonic/core/services/cloud/account_track_service.dart';
+import 'package:owlsonic/core/services/cloud/shared_save_service.dart';
+import 'package:owlsonic/layers/data/repositories/drift_playlist_archive_repository.dart';
+import 'package:owlsonic/layers/data/repositories/mixed_playlist_service.dart';
+import 'package:owlsonic/layers/domain/repositories/playlist_archive_repository.dart';
+import 'package:owlsonic/layers/domain/repositories/track_preference_repository.dart';
+import 'package:owlsonic/layers/domain/services/playlist_smart_cleanup_service.dart';
+import 'package:owlsonic/core/services/recommendation/wave_feedback_store.dart';
+import 'package:owlsonic/core/network/owlsonic/client_capabilities.dart';
+import 'package:owlsonic/core/services/account_scope.dart';
+import 'package:owlsonic/core/services/audio_player/shared_stream_source_factory.dart';
+import 'package:owlsonic/core/services/audio_player/ranged_provider_audio_source.dart';
+import 'package:owlsonic/core/services/cloud/external_play_reporter.dart';
+import 'package:owlsonic/core/services/cloud/playback_progress_reporter.dart';
+import 'package:owlsonic/core/services/cloud/server_capabilities_service.dart';
+import 'package:owlsonic/core/services/cloud/sync_view.dart';
+import 'package:owlsonic/core/services/ingestion/audio_ingestion_service.dart';
+import 'package:owlsonic/core/services/ingestion/audio_ingestion_worker.dart';
+import 'package:owlsonic/core/services/ingestion/post_download_actions.dart';
+import 'package:owlsonic/core/services/ingestion/file_digest_service.dart';
+import 'package:owlsonic/core/services/ingestion/ingestion_policy.dart';
+import 'package:owlsonic/core/services/ingestion/sharing_service.dart';
+import 'package:owlsonic/core/services/playback/owlsonic_shared_gateway.dart';
+import 'package:owlsonic/core/services/playback/shared_playback_launcher.dart';
+import 'package:owlsonic/core/services/playback/search_preview_launcher.dart';
+import 'package:owlsonic/core/services/playback/shared_source_resolver.dart';
+import 'package:owlsonic/core/services/recommendation/unsaved_wave_source.dart';
+import 'package:owlsonic/core/services/recommendation/wave_candidate_source.dart';
+import 'package:owlsonic/core/services/recommendation/wave_mix_settings.dart';
+import 'package:owlsonic/layers/data/datasources/local/ingestion/audio_ingestion_job_store.dart';
+import 'package:owlsonic/layers/data/datasources/local/shared_playable/shared_playable_snapshot_store.dart';
+import 'package:owlsonic/layers/data/datasources/remote/owlsonic/owlsonic_sync_parser.dart';
+import 'package:owlsonic/layers/data/repositories/external_library_repository.dart';
+import 'package:owlsonic/layers/data/repositories/owlsonic2_api.dart';
+import 'package:owlsonic/layers/data/repositories/owlsonic_catalog_repository.dart';
+import 'package:owlsonic/layers/domain/repositories/catalog_repository.dart';
+import 'package:owlsonic/layers/domain/repositories/owlsonic2_ports.dart';
+import 'package:owlsonic/layers/presentation/features/catalog/bloc/catalog_search_cubit.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:owlsonic/layers/presentation/features/home/bloc/home_feed_cubit.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:get_it/get_it.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
+import 'package:owlsonic/layers/domain/entities/owlsonic2/owlsonic2_models.dart';
 import 'package:owlsonic/core/services/download/download_worker.dart';
 import 'package:owlsonic/core/services/music_analysis/music_analysis_model_registry.dart';
 import 'package:owlsonic/core/services/lyrics/lyrics_backfill_service.dart';
@@ -36,14 +86,28 @@ import 'package:owlsonic/layers/data/datasources/local/track/drift/track_drift_l
 import 'package:owlsonic/layers/data/datasources/local/track/track_local_data_source.dart';
 import 'package:owlsonic/core/services/audio_player/audio_player_service.dart';
 import 'package:owlsonic/core/services/audio_player/playback_command_bus_impl.dart';
+import 'package:owlsonic/core/services/playback/just_audio_adapter.dart';
+import 'package:owlsonic/core/services/playback/playback_controller.dart';
+import 'package:owlsonic/core/services/playback/playback_resolver.dart';
+import 'package:owlsonic/layers/domain/services/wave_scope.dart';
 import 'package:owlsonic/layers/domain/repositories/playback_command_bus.dart';
 import 'package:owlsonic/layers/data/datasources/local/listening_summary/drift/listening_summary_drift_local_source.dart';
 import 'package:owlsonic/layers/data/datasources/local/listening_summary/listening_summary_local_data_source.dart';
 import 'package:owlsonic/layers/data/datasources/remote/local_file_track_source.dart';
+import 'package:drift/drift.dart' show Variable;
+import 'package:owlsonic/core/services/cloud/cloud_duplicate_cleaner.dart';
+import 'package:owlsonic/layers/data/datasources/lyrics/catalog_metadata_canonicalizer.dart';
 import 'package:owlsonic/layers/data/datasources/lyrics/embedded_lyrics_metadata_reader.dart';
 import 'package:owlsonic/layers/data/datasources/lyrics/embedded_lyrics_provider.dart';
 import 'package:owlsonic/layers/data/datasources/lyrics/lrclib_lyrics_provider.dart';
+import 'package:owlsonic/layers/data/datasources/lyrics/server_lyrics_provider.dart';
+import 'package:owlsonic/layers/data/datasources/lyrics/netease_lyrics_provider.dart';
+import 'package:owlsonic/layers/data/datasources/lyrics/ovh_lyrics_provider.dart';
 import 'package:owlsonic/layers/data/datasources/lyrics/sidecar_lrc_lyrics_provider.dart';
+import 'package:owlsonic/layers/data/repositories/remote_album_lookup_repository.dart';
+import 'package:owlsonic/layers/data/repositories/remote_artist_catalog_repository.dart';
+import 'package:owlsonic/layers/domain/repositories/album_lookup_repository.dart';
+import 'package:owlsonic/layers/domain/repositories/artist_catalog_repository.dart';
 import 'package:owlsonic/layers/data/datasources/remote/soundcloud_track_source.dart';
 import 'package:owlsonic/layers/data/datasources/remote/spotify_track_source.dart';
 import 'package:owlsonic/layers/data/datasources/remote/youtube_track_source.dart';
@@ -151,6 +215,8 @@ import 'package:owlsonic/layers/data/repositories/cloud_aware_repositories.dart'
 import 'package:owlsonic/layers/data/repositories/cloud_local_store.dart';
 import 'package:owlsonic/layers/data/repositories/cloud_upload_store.dart';
 import 'package:owlsonic/core/services/cloud/cloud_import_service.dart';
+import 'package:owlsonic/core/services/cloud/import_storage_preference.dart';
+import 'package:owlsonic/core/services/discovery/new_releases_service.dart';
 import 'package:owlsonic/core/services/cloud/local_library_migration.dart';
 import 'package:owlsonic/core/services/cloud/discover_service.dart';
 import 'package:owlsonic/core/services/cloud/cloud_sync_coordinator.dart';
@@ -192,16 +258,22 @@ Future<void> configureDependencies({
   );
 
   // datasource
-  getIt.registerSingleton<AppDatabase>(database ?? AppDatabase());
+  getIt.registerSingleton<AppDatabase>(
+    database ?? AppDatabase(),
+    dispose: (db) => db.close(),
+  );
 
   getIt.registerLazySingleton<LocalFileTrackSource>(LocalFileTrackSource.new);
-  getIt.registerLazySingleton<SoundcloudTrackSource>(SoundcloudTrackSource.new);
   getIt.registerLazySingleton<YoutubeTrackSource>(YoutubeTrackSource.new);
+  getIt.registerLazySingleton<SoundcloudTrackSource>(
+    () => SoundcloudTrackSource(youtube: getIt<YoutubeTrackSource>()),
+  );
   getIt.registerLazySingleton(
     () => SpotifyTrackSource(
       youtube: getIt(),
       soundcloud: getIt<SoundcloudTrackSource>(),
-      soundcloudSearch: (query) => getIt<SearchSource>().searchExternal(query),
+      soundcloudSearch: (query) => (getIt<SearchSource>() as SearchSourceImpl)
+          .searchSoundCloud(query, onlyFullStream: true),
     ),
   );
   getIt.registerLazySingleton<LocalTrackPicker>(
@@ -243,6 +315,224 @@ Future<void> configureDependencies({
   getIt.registerLazySingleton(
     () => OwlSonicApiClient(config: getIt(), session: getIt()),
   );
+  getIt.registerLazySingleton(() => OwlSonic2Api(getIt()));
+  getIt.registerLazySingleton<OwlSonic2ClientPort>(() => getIt<OwlSonic2Api>());
+  // Cloud-first source choice for tracks that have a provider identity. The
+  // lookup runs only while the server says shared playback is on.
+  getIt.registerLazySingleton(
+    () => SharedSourceResolver(
+      gateway: OwlSonicSharedGateway(
+        getIt<OwlSonic2Api>(),
+        supportedContainers: defaultSupportedContainers(
+          isApple: Platform.isIOS || Platform.isMacOS,
+        ),
+        isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+          ServerFeature.sharedPlayback,
+        ),
+        onRouteNotFound: () => unawaited(
+          getIt<ServerCapabilitiesService>().onGatedRouteNotFound(),
+        ),
+      ),
+      isCapabilityKnown: () =>
+          getIt<ServerCapabilitiesService>().state.value.known,
+      capabilityChanges: getIt<ServerCapabilitiesService>().state,
+    ).followAccount(getIt<AccountScope>()),
+    dispose: (resolver) => resolver.dispose(),
+  );
+  getIt.registerLazySingleton(
+    () => SharedPlayableSnapshotStore(getIt<AppDatabase>()),
+  );
+  getIt.registerLazySingleton(
+    () => SharedPlaybackLauncher(
+      resolver: getIt<SharedSourceResolver>(),
+      snapshots: getIt<SharedPlayableSnapshotStore>(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => WaveCandidateSource(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.waveCandidates,
+      ),
+    ),
+  );
+  getIt.registerFactory(
+    () => HomeFeedCubit(
+      api: getIt<OwlSonic2ClientPort>(),
+      scope: getIt<AccountScope>(),
+      isEnabled: () =>
+          getIt<ServerCapabilitiesService>().isEnabled(ServerFeature.home),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => ExternalLibraryRepository(
+      api: getIt<OwlSonic2Api>(),
+      store: getIt<CloudLocalStore>(),
+      isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.unifiedLibrary,
+      ),
+      requestSync: () => unawaited(getIt<CloudSyncCoordinator>().requestSync()),
+      capabilities: () => getIt<SyncViewPolicy>().capabilities,
+    ),
+  );
+  getIt.registerLazySingleton<ExternalLibraryPort>(
+    () => getIt<ExternalLibraryRepository>(),
+  );
+  getIt.registerLazySingleton(
+    () => SharedSaveService(
+      library: getIt<ExternalLibraryRepository>(),
+      scope: getIt<AccountScope>(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => SimilarSharedService(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      snapshots: getIt<SharedPlayableSnapshotStore>(),
+      isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.waveCandidates,
+      ),
+      blockedIds: () => getIt<WaveFeedbackStore>().blocked.value,
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => AvailabilityLookup(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.sharedPlayback,
+      ),
+      capabilityChanges: getIt<ServerCapabilitiesService>().state,
+    ),
+    dispose: (lookup) => lookup.dispose(),
+  );
+  getIt.registerLazySingleton(() => WaveMixSettings()..load());
+  getIt.registerLazySingleton(
+    () => WaveFeedbackStore(
+      scope: getIt<AccountScope>(),
+      onSharedFeedback: (assetId, blocked) async {
+        if (!getIt<ServerCapabilitiesService>().isEnabled(
+          ServerFeature.waveCandidates,
+        )) {
+          return;
+        }
+        final api = getIt<OwlSonic2Api>();
+        if (blocked) {
+          await api.putWaveFeedback(assetId, WaveFeedbackSignal.dontRecommend);
+        } else {
+          await api.deleteWaveFeedback(assetId);
+        }
+      },
+    )..load(),
+  );
+  getIt.registerLazySingleton<UnsavedWaveSource>(
+    () => ServerUnsavedWaveSource(
+      candidates: getIt<WaveCandidateSource>(),
+      snapshots: getIt<SharedPlayableSnapshotStore>(),
+      embeddings: getIt<TrackEmbeddingRepository>(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => ExternalPlayReporter(
+      db: getIt<AppDatabase>(),
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      isEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.unifiedLibrary,
+      ),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => PlaybackProgressReporter(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      isEnabled: () =>
+          getIt<ServerCapabilitiesService>().isEnabled(ServerFeature.home),
+    ),
+  );
+  // Contribution of fetched provider audio (never blocks playback).
+  getIt.registerLazySingleton(
+    () => IngestionPolicyController(IngestionPolicyStore())..load(),
+  );
+  getIt.registerLazySingleton(
+    () => AudioIngestionWorker(
+      store: getIt<AudioIngestionJobStore>(),
+      api: getIt<OwlSonic2Api>(),
+      digests: FileDigestService(appDir: getIt<String>()),
+      scope: getIt<AccountScope>(),
+      settings: () => getIt<IngestionPolicyController>().current.value,
+      conditions: () async => DeviceConditions(
+        network: networkKindOf(await Connectivity().checkConnectivity()),
+        playbackActive: getIt<AudioPlayerService>().rawPlayer.playing,
+      ),
+      cellular: CellularUsageLedger(),
+      ingestionEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.sharedIngestion,
+      ),
+      maxUploadBytes: () => getIt<ServerCapabilitiesService>()
+          .state
+          .value
+          .capabilities
+          .limits
+          ?.maxUploadBytes,
+    ),
+    dispose: (worker) => worker.dispose(),
+  );
+  getIt.registerLazySingleton(
+    () => SharingService(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+      autoPublish: () => getIt<ServerCapabilitiesService>()
+          .state
+          .value
+          .capabilities
+          .sharingAutoPublish,
+      onOptedIn: () => getIt<AudioIngestionService>().onSharingOptedIn(),
+      onWithdrawn: () => getIt<AudioIngestionService>().onSharingWithdrawn(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => PublicationStatusService(
+      api: getIt<OwlSonic2Api>(),
+      scope: getIt<AccountScope>(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => AudioIngestionService(
+      store: getIt<AudioIngestionJobStore>(),
+      worker: getIt<AudioIngestionWorker>(),
+      scope: getIt<AccountScope>(),
+      sharingOn: () => getIt<SharingService>().isOn,
+      serverEnabled: () => getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.sharedIngestion,
+      ),
+      connectivityChanges: Connectivity().onConnectivityChanged.map((_) {}),
+    ),
+    dispose: (service) => service.dispose(),
+  );
+  // The sync view: what this build can apply AND the server advertises.
+  getIt.registerLazySingleton(
+    () => SyncViewPolicy(
+      declarable: declarableCapabilities(
+        supportsEvent: OwlSonicSyncParser.supports,
+      ),
+      serverTokens: () {
+        final state = getIt<ServerCapabilitiesService>().state.value;
+        return state.known ? state.capabilities.syncCapabilities : null;
+      },
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => ServerCapabilitiesService(
+      fetch: getIt<OwlSonic2Api>().capabilities,
+      scope: getIt<AccountScope>(),
+    ),
+  );
+  getIt.registerLazySingleton<CatalogRepository>(
+    () => OwlSonicCatalogRepository(client: getIt()),
+  );
+  getIt.registerFactory(() => CatalogSearchCubit(repository: getIt()));
   getIt.registerLazySingleton<CloudAuthRepository>(
     () => OwlSonicAuthRepository(
       client: getIt(),
@@ -253,11 +543,20 @@ Future<void> configureDependencies({
   getIt.registerLazySingleton<CloudAccountRepository>(
     () => OwlSonicAccountRepository(getIt()),
   );
-  getIt.registerLazySingleton<CloudLibraryRepository>(
+  getIt.registerLazySingleton<OwlSonicLibraryRepository>(
     () => OwlSonicLibraryRepository(getIt()),
   );
+  getIt.registerLazySingleton<CloudLibraryRepository>(
+    () => getIt<OwlSonicLibraryRepository>(),
+  );
+  getIt.registerLazySingleton<CloudProviderClaimRepository>(
+    () => getIt<OwlSonicLibraryRepository>(),
+  );
   getIt.registerLazySingleton<CloudPlaylistRepository>(
-    () => OwlSonicPlaylistRepository(getIt()),
+    () => OwlSonicPlaylistRepository(
+      getIt(),
+      capabilities: () => getIt<SyncViewPolicy>().capabilities,
+    ),
   );
   getIt.registerLazySingleton<CloudHistoryRepository>(
     () => OwlSonicHistoryRepository(getIt()),
@@ -266,10 +565,13 @@ Future<void> configureDependencies({
     () => OwlSonicDiscoverRepository(getIt()),
   );
   getIt.registerLazySingleton<CloudSyncRepository>(
-    () => OwlSonicSyncRepository(getIt()),
+    () => OwlSonicSyncRepository(
+      getIt(),
+      capabilities: () => getIt<SyncViewPolicy>().capabilities,
+    ),
   );
   getIt.registerLazySingleton<CloudTrackUploadRepository>(
-    () => OwlSonicTrackUploadRepository(getIt()),
+    () => OwlSonicTrackUploadRepository(getIt(), enableScalableUpload: true),
   );
   getIt.registerLazySingleton(
     () => PlayEventQueue(
@@ -311,7 +613,9 @@ Future<void> configureDependencies({
     ),
     instanceName: 'cloudArtworkUrls',
   );
-  getIt.registerLazySingleton(() => CloudLocalStore(getIt<AppDatabase>()));
+  getIt.registerLazySingleton(
+    () => CloudLocalStore(getIt<AppDatabase>(), waveScope: getIt<WaveScope>()),
+  );
   getIt.registerLazySingleton(() => CloudUploadStore(getIt<AppDatabase>()));
   bool cloudEnabled() =>
       getIt<OwlSonicApiConfig>().isConfigured &&
@@ -325,6 +629,39 @@ Future<void> configureDependencies({
     ),
   );
   getIt.registerLazySingleton(
+    () => AccountScope()
+      ..addListener((previous, next) {
+        // The outgoing account's in-flight contributions stop being current
+        // (their handles are fenced); free their leases so they resume when it
+        // returns.
+        if (previous != null) {
+          unawaited(getIt<AudioIngestionJobStore>().releaseLeasesFor(previous));
+        }
+      }),
+  );
+  getIt.registerLazySingleton(
+    () => AudioIngestionJobStore(getIt<AppDatabase>()),
+  );
+  getIt.registerLazySingleton(AutoSyncSettings.new);
+  getIt.registerLazySingleton(
+    () => LocalLibrarySyncConsentStore(prefs: getIt<SharedPreferences>()),
+  );
+  getIt.registerLazySingleton<NetworkProbe>(ConnectivityNetworkProbe.new);
+  getIt.registerLazySingleton(
+    () => AutoSyncPolicy(
+      settings: getIt<AutoSyncSettings>(),
+      network: getIt<NetworkProbe>(),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => CloudDuplicateCleaner(
+      db: getIt<AppDatabase>(),
+      store: getIt<CloudLocalStore>(),
+      session: getIt<AuthSession>(),
+      remoteLibrary: getIt<CloudLibraryRepository>(),
+    ),
+  );
+  getIt.registerLazySingleton(
     () => CloudSyncCoordinator(
       session: getIt(),
       analytics: getIt(),
@@ -335,17 +672,68 @@ Future<void> configureDependencies({
       owner: SharedPreferencesCloudAccountOwnerStore(),
       cursorsFor: (accountId) =>
           SharedPreferencesSyncCursorStore(accountId: accountId),
+      onOwnerChanged: getIt<AccountScope>().change,
+      viewsFor: (accountId) =>
+          SharedPreferencesSyncViewStore(accountId: accountId),
+      viewPolicy: getIt<SyncViewPolicy>(),
+      autoRetryBaseDelay: const Duration(seconds: 5),
+      networkChanges: getIt<AutoSyncPolicy>().networkChanges,
+      prepare: () async {
+        final capabilities = getIt<ServerCapabilitiesService>();
+        if (!capabilities.state.value.known) {
+          await capabilities.refresh().timeout(
+            const Duration(seconds: 3),
+            onTimeout: () {},
+          );
+        }
+      },
+      epochsFor: (accountId) =>
+          SharedPreferencesSyncSupportEpochStore(accountId: accountId),
+      snapshotPendingFor: (accountId) =>
+          SharedPreferencesSyncSnapshotPendingStore(accountId: accountId),
       afterSync: [
+        () async {
+          await getIt<CloudDuplicateCleaner>().run();
+        },
         () => getIt<PlayEventQueue>().flush(),
         () async => unawaited(getIt<CloudImportService>().resumePending()),
         () async => unawaited(getIt<CloudOfflineLibrary>().run()),
         () async => unawaited(getIt<AutoSyncService>().run()),
+        () async {
+          // Learn whether sharing is on, then let pending contributions run.
+          if (getIt<ServerCapabilitiesService>().isEnabled(
+            ServerFeature.unifiedLibrary,
+          )) {
+            unawaited(getIt<ExternalPlayReporter>().flush());
+          }
+          if (getIt<ServerCapabilitiesService>().isEnabled(
+            ServerFeature.sharedIngestion,
+          )) {
+            await getIt<SharingService>().refresh();
+            getIt<AudioIngestionService>().kick();
+          }
+        },
       ],
       afterPurge: [
         () => getIt<CloudOfflineLibrary>().onSignedOut(),
         () => getIt<CloudAudioCache>().clear(),
         () => getIt<PlayEventQueue>().clear(),
+        () async =>
+            getIt<SignedUrlCache>(instanceName: 'cloudPlaybackUrls').clear(),
+        () async =>
+            getIt<SignedUrlCache>(instanceName: 'cloudArtworkUrls').clear(),
       ],
+    ),
+    dispose: (coordinator) => coordinator.dispose(),
+  );
+  getIt.registerLazySingleton(
+    () => ImportStoragePreference(getIt<SharedPreferences>()),
+    dispose: (pref) => pref.dispose(),
+  );
+  getIt.registerLazySingleton(
+    () => NewReleasesService(
+      prefs: getIt<SharedPreferences>(),
+      snapshots: getIt<SharedPlayableSnapshotStore>(),
     ),
   );
   getIt.registerLazySingleton(
@@ -356,20 +744,19 @@ Future<void> configureDependencies({
       uploads: getIt(),
       local: getIt(),
       policy: getIt<AutoSyncPolicy>(),
+      keepLocalAudio: () =>
+          getIt<ImportStoragePreference>().keepLocalCopy.value,
       onLibraryChanged: () =>
           unawaited(getIt<CloudSyncCoordinator>().requestSync()),
     ),
   );
-  getIt.registerLazySingleton(AutoSyncSettings.new);
-  getIt.registerLazySingleton<NetworkProbe>(ConnectivityNetworkProbe.new);
   getIt.registerLazySingleton(
-    () => AutoSyncPolicy(
-      settings: getIt<AutoSyncSettings>(),
-      network: getIt<NetworkProbe>(),
+    () => CloudPlaylistSync(
+      store: getIt(),
+      remote: getIt(),
+      session: getIt<AuthSession>(),
+      scope: getIt<AccountScope>(),
     ),
-  );
-  getIt.registerLazySingleton(
-    () => CloudPlaylistSync(store: getIt(), remote: getIt()),
   );
   getIt.registerLazySingleton(
     () => AutoSyncService(
@@ -378,7 +765,10 @@ Future<void> configureDependencies({
       tracks: getIt<LocalLibraryMigration>(),
       playlists: getIt<CloudPlaylistSync>(),
       configured: getIt<OwlSonicApiConfig>().isConfigured,
+      scope: getIt<AccountScope>(),
+      consent: getIt<LocalLibrarySyncConsentStore>(),
     ),
+    dispose: (service) => service.dispose(),
   );
 
   // repositories
@@ -390,6 +780,34 @@ Future<void> configureDependencies({
       ),
       remote: getIt(),
       cloud: getIt(),
+    ),
+  );
+
+  getIt.registerLazySingleton<TrackPreferenceRepository>(
+    () => TrackRepositoryImpl(localDataSource: getIt<TrackLocalDataSource>()),
+  );
+
+  getIt.registerLazySingleton<PlaylistArchiveRepository>(
+    () => DriftPlaylistArchiveRepository(
+      database: getIt<AppDatabase>(),
+      scope: getIt<AccountScope>(),
+      tracks: getIt<TrackRepository>(),
+    ),
+  );
+
+  getIt.registerLazySingleton<PlaylistSmartCleanupService>(
+    () => PlaylistSmartCleanupService(
+      tracks: getIt<TrackRepository>(),
+      listeningEvents: getIt<ListeningEventRepository>(),
+      moods: getIt<MoodMapRepository>(),
+      archive: getIt<PlaylistArchiveRepository>(),
+      downloadTasks: getIt<DownloadTaskRepository>(),
+      fileExists: (storedPath) async {
+        final uri = Uri.tryParse(storedPath);
+        final raw = uri?.scheme == 'file' ? uri!.toFilePath() : storedPath;
+        final resolved = p.isAbsolute(raw) ? raw : p.join(getIt<String>(), raw);
+        return File(resolved).exists();
+      },
     ),
   );
 
@@ -441,10 +859,30 @@ Future<void> configureDependencies({
     () => ListeningCheckpointRepositoryImpl(getIt<AppDatabase>()),
   );
 
+  // With a backend, whose Waves are usable is only known once the persisted
+  // session was read (CloudSyncCoordinator.start); without one it is the device.
+  getIt.registerLazySingleton<WaveScope>(
+    () => getIt<OwlSonicApiConfig>().isConfigured
+        ? WaveScope.pending()
+        : WaveScope(),
+  );
   getIt.registerLazySingleton<PlaybackSessionRepository>(
-    () => PlaybackSessionRepositoryImpl(getIt<AppDatabase>()),
+    () => PlaybackSessionRepositoryImpl(
+      getIt<AppDatabase>(),
+      waveScope: getIt<WaveScope>(),
+    ),
   );
 
+  getIt.registerLazySingleton(
+    () => MixedPlaylistService(
+      remote: getIt<CloudPlaylistRepository>(),
+      api: getIt<OwlSonic2Api>(),
+      cloud: getIt<CloudMutationContext>(),
+    ),
+  );
+  getIt.registerLazySingleton<MixedPlaylistPort>(
+    () => getIt<MixedPlaylistService>(),
+  );
   getIt.registerLazySingleton<PlaylistRepository>(
     () => CloudAwarePlaylistRepository(
       local: PlaylistRepositoryImpl(localDataSource: getIt()),
@@ -486,7 +924,10 @@ Future<void> configureDependencies({
   );
 
   getIt.registerLazySingleton<SearchSource>(
-    () => SearchSourceImpl(soundcloudTrackSource: getIt()),
+    () => SearchSourceImpl(
+      soundcloudTrackSource: getIt(),
+      youtubeTrackSource: getIt(),
+    ),
   );
 
   // services
@@ -534,12 +975,21 @@ Future<void> configureDependencies({
   getIt.registerLazySingleton<SidecarLrcLyricsProvider>(
     () => SidecarLrcLyricsProvider(appDirectory: getIt<String>()),
   );
+  getIt.registerLazySingleton<ServerLyricsProvider>(
+    () => ServerLyricsProvider(api: getIt(), session: getIt()),
+  );
   getIt.registerLazySingleton<LrclibLyricsProvider>(
     () => LrclibLyricsProvider(
       baseUrl: getIt<LyricsConfig>().baseUrl,
       minimumRequestInterval: getIt<LyricsConfig>().requestDelay,
+      enableBroadQueryFallback: true,
     ),
   );
+  getIt.registerLazySingleton<CatalogMetadataCanonicalizer>(
+    CatalogMetadataCanonicalizer.new,
+  );
+  getIt.registerLazySingleton<NeteaseLyricsProvider>(NeteaseLyricsProvider.new);
+  getIt.registerLazySingleton<OvhLyricsProvider>(OvhLyricsProvider.new);
   getIt.registerLazySingleton<LyricsResolver>(
     () => LyricsResolver(
       tracks: getIt(),
@@ -547,10 +997,21 @@ Future<void> configureDependencies({
       providers: [
         getIt<EmbeddedLyricsProvider>(),
         getIt<SidecarLrcLyricsProvider>(),
+        getIt<ServerLyricsProvider>(),
         getIt<LrclibLyricsProvider>(),
+        getIt<NeteaseLyricsProvider>(),
+        getIt<OvhLyricsProvider>(),
       ],
+      canonicalizer: getIt<CatalogMetadataCanonicalizer>(),
+      onLyricsResolved: getIt<ServerLyricsProvider>().contribute,
       config: getIt(),
     ),
+  );
+  getIt.registerLazySingleton<AlbumLookupRepository>(
+    () => RemoteAlbumLookupRepository(tracks: getIt<TrackRepository>()),
+  );
+  getIt.registerLazySingleton<ArtistCatalogRepository>(
+    () => RemoteArtistCatalogRepository(tracks: getIt<TrackRepository>()),
   );
   getIt.registerLazySingleton<LyricsBackfill>(
     () => LyricsBackfillService(
@@ -584,6 +1045,7 @@ Future<void> configureDependencies({
       completeDownload: getIt<CompleteTrackDownloadUseCase>(),
       analytics: getIt(),
       trackRepository: getIt<TrackRepository>(),
+      appDir: getIt<String>(),
     ),
   );
 
@@ -592,9 +1054,73 @@ Future<void> configureDependencies({
       appDir: getIt<String>(),
       cloudPlayback: getIt<CloudPlaybackSourceSelector>(),
     ),
+    dispose: (service) => service.dispose(),
+  );
+  getIt.registerLazySingleton<CatalogQueryStreamResolver>(
+    () => CatalogQueryStreamResolver(
+      searchSource: getIt<SearchSource>(),
+      delegates: <String, ProviderStreamResolver>{
+        'youtube': getIt<YoutubeTrackSource>(),
+        'soundcloud': getIt<SoundcloudTrackSource>(),
+      },
+      onResolvedMedia: (trackId, media) {
+        if (getIt.isRegistered<ConnectedAccountSyncService>()) {
+          getIt<ConnectedAccountSyncService>().stampResolvedMedia(
+            trackId,
+            media,
+          );
+        }
+      },
+      onTrackPlayed: (trackId) {
+        if (getIt.isRegistered<ConnectedAccountSyncService>()) {
+          getIt<ConnectedAccountSyncService>().prioritizeTrack(trackId);
+        }
+      },
+    ),
+  );
+  getIt.registerLazySingleton<PlaybackResolver>(
+    () => PlaybackResolver(
+      appDir: getIt<String>(),
+      cloudEnabled: getIt<AudioPlayerService>().cloudPlayback != null,
+      // Provider items are queued only after a verified shared stream was
+      // found; their URL is resolved when the engine reads.
+      sharedEnabled: true,
+      pendingCatalogStreamsEnabled: true,
+    ),
+  );
+  getIt.registerLazySingleton<JustAudioAdapter>(
+    () => JustAudioAdapter(
+      getIt<AudioPlayerService>(),
+      sharedStreams: ResolverSharedStreamLocator(getIt<SharedSourceResolver>()),
+      providerStreams: <String, ProviderStreamResolver>{
+        'youtube': getIt<YoutubeTrackSource>(),
+        'soundcloud': getIt<SoundcloudTrackSource>(),
+        CatalogQueryStreamResolver.providerName:
+            getIt<CatalogQueryStreamResolver>(),
+      },
+    ),
+  );
+  getIt.registerLazySingleton<SearchPreviewLauncher>(
+    () => SearchPreviewLauncher(
+      tracks: getIt<TrackRepository>(),
+      shared: getIt<SharedPlaybackLauncher>(),
+      snapshots: getIt<SharedPlayableSnapshotStore>(),
+      appDir: getIt<String>(),
+      providerStreams: <String, ProviderStreamResolver>{
+        'youtube': getIt<YoutubeTrackSource>(),
+        'soundcloud': getIt<SoundcloudTrackSource>(),
+      },
+      resolveFallbackMedia: getIt<SoundcloudTrackSource>().resolveFallbackMedia,
+    ),
+  );
+  getIt.registerLazySingleton<PlaybackController>(
+    () => PlaybackController(
+      resolver: getIt<PlaybackResolver>(),
+      adapter: getIt<JustAudioAdapter>(),
+    ),
   );
   getIt.registerLazySingleton<AudioPlayerPort>(
-    () => getIt<AudioPlayerService>(),
+    () => getIt<PlaybackController>(),
   );
   getIt.registerLazySingleton<PlaybackCommandBus>(
     () => PlaybackCommandBusImpl(),
@@ -613,6 +1139,7 @@ Future<void> configureDependencies({
       hasCachedAudio: (trackId) => getIt<CloudAudioCache>().hasCached(trackId),
       warmUpCache: () => getIt<CloudAudioCache>().warmUp(),
     ),
+    dispose: (playability) => playability.dispose(),
   );
   getIt.registerLazySingleton<MoodWaveEngine>(
     () => MoodWaveEngine(
@@ -680,12 +1207,23 @@ Future<void> configureDependencies({
     () => ListeningTracker(saveEvent: getIt<SaveListeningEventUseCase>()),
   );
 
+  getIt.registerLazySingleton<PostDownloadActions>(
+    () => PostDownloadActions(
+      loadTrack: getIt<TrackRepository>().getTrackById,
+      contribute: (track) async {
+        await getIt<AudioIngestionService>().onTrackReady(track);
+      },
+      uploadToLibrary: getIt<LocalLibraryMigration>().uploadDownloaded,
+    ),
+  );
+  getIt.registerFactory(() => AddTrackToPlaylistUseCase(getIt()));
   getIt.registerLazySingleton(
     () => CompleteTrackDownloadUseCase(
       getIt(),
       tracks: getIt(),
       queueLyrics: getIt(),
-      onDownloaded: getIt<LocalLibraryMigration>().uploadDownloaded,
+      onDownloaded: getIt<PostDownloadActions>().run,
+      appDir: getIt<String>(),
     ),
   );
   getIt.registerFactory(
@@ -696,7 +1234,18 @@ Future<void> configureDependencies({
   );
 
   getIt.registerFactory(
-    () => RestorePlaybackSessionUseCase(sessions: getIt(), tracks: getIt()),
+    () => RestorePlaybackSessionUseCase(
+      sessions: getIt(),
+      tracks: getIt(),
+      waveScope: getIt<WaveScope>(),
+      sharedTracks: (ids) async {
+        final saved = await getIt<SharedPlayableSnapshotStore>().loadMany(ids);
+        return {
+          for (final entry in saved.entries)
+            entry.key: entry.value.toTrack().copyWith(id: entry.key),
+        };
+      },
+    ),
   );
 
   getIt.registerFactory(() => PickLocalTracksUseCase(getIt()));
@@ -707,7 +1256,7 @@ Future<void> configureDependencies({
         throw result.failures.firstOrNull?.failure ??
             const EmptyResultFailure('import tracks');
       }
-    }),
+    }, contentIdentityService: getIt<TrackContentIdentityService>()),
   );
 
   getIt.registerFactory(
@@ -792,6 +1341,10 @@ Future<void> configureDependencies({
       migration: getIt(),
       sync: getIt(),
       offline: getIt(),
+      scope: getIt<AccountScope>(),
+      localSyncConsent: getIt<LocalLibrarySyncConsentStore>(),
+      playlistSync: getIt<CloudPlaylistSync>(),
+      autoSync: getIt<AutoSyncService>(),
     ),
   );
   getIt.registerLazySingleton(
@@ -825,6 +1378,55 @@ Future<void> configureDependencies({
       appDir: getIt<String>(),
     ),
   );
+  getIt.registerLazySingleton(
+    () => AccountTrackService(
+      session: getIt(),
+      configured: getIt<OwlSonicApiConfig>().isConfigured,
+      tracks: getIt<TrackRepository>(),
+      trackResolver: getIt<TrackSourceResolver>(),
+      addTrackUseCase: getIt<AddTrackUseCase>(),
+      uploader: getIt<CloudTrackUploadRepository>(),
+      localStore: getIt<CloudLocalStore>(),
+      appDir: getIt<String>(),
+      claimer: getIt<CloudProviderClaimRepository>(),
+      offlineLibrary: getIt<CloudOfflineLibrary>(),
+      migration: getIt<LocalLibraryMigration>(),
+      queueLyrics: getIt<QueueLyricsResolutionUseCase>(),
+      onLibraryChanged: () =>
+          unawaited(getIt<CloudSyncCoordinator>().requestSync()),
+    ),
+  );
+  getIt.registerLazySingleton(
+    () => ConnectedAccountsDriftStore(getIt<AppDatabase>()),
+  );
+  getIt.registerLazySingleton<ConnectedAccountSyncService>(
+    () => ConnectedAccountSyncService(
+      accountScope: getIt<AccountScope>(),
+      prefs: prefs,
+      vault: const SecureStorageCredentialVault(),
+      driftStore: getIt<ConnectedAccountsDriftStore>(),
+      connectors: <ConnectedMusicProvider, ExternalMusicAccountConnector>{
+        ConnectedMusicProvider.spotify: SpotifyAccountConnector(),
+        ConnectedMusicProvider.yandexMusic: YandexMusicAccountConnector(),
+        ConnectedMusicProvider.soundcloud: SoundcloudAccountConnector(
+          getClientId: getIt<SoundcloudTrackSource>().getClientId,
+          soundcloudSource: getIt<SoundcloudTrackSource>(),
+        ),
+      },
+      trackRepository: getIt<TrackRepository>(),
+      trackLocalSource: getIt<TrackLocalDataSource>(),
+      playlistRepository: getIt<PlaylistRepository>(),
+      searchSource: getIt<SearchSource>(),
+      accountTrackService: getIt<AccountTrackService>(),
+      cloudLocalStore: getIt<CloudLocalStore>(),
+      batchClaimer: getIt<CloudProviderClaimRepository>(),
+      playlistSync: getIt<CloudPlaylistSync>(),
+      onLibraryMutated: () =>
+          unawaited(getIt<CloudSyncCoordinator>().requestSync()),
+    ),
+    dispose: (service) => service.dispose(),
+  );
+  unawaited(getIt<ConnectedAccountSyncService>().initialize());
   getIt.registerLazySingleton<OnboardingStore>(
     () => SharedPreferencesOnboardingStore(),
   );
@@ -848,4 +1450,20 @@ Future<void> configureDependencies({
       getArtistTracks: GetArtistTracksUseCase(getIt<ArtistRepository>()),
     ),
   );
+
+  // One-time upgrade to the v2 multi-source lyrics pipeline: clear cached
+  // `notFound` / `ambiguous` states so existing tracks get re-resolved.
+  const lyricsV2Key = 'owlsonic.lyrics_pipeline_v2_migrated';
+  if (prefs.getBool(lyricsV2Key) != true) {
+    unawaited(() async {
+      try {
+        final db = getIt<AppDatabase>();
+        await db.customStatement(
+          'DELETE FROM lyrics_resolution_state_table WHERE status IN (?, ?)',
+          [Variable.withString('notFound'), Variable.withString('ambiguous')],
+        );
+        await prefs.setBool(lyricsV2Key, true);
+      } catch (_) {}
+    }());
+  }
 }

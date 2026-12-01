@@ -281,14 +281,19 @@ class RecommendationEngine {
       preprocessingVersion: model.preprocessingVersion,
       provider: TrackEmbeddingProvider.server,
     );
+    final relevantIds = <String>{
+      for (final target in targets) target.id,
+      for (final candidate in pool) candidate.trackId,
+    };
     final hashes = <String, String>{};
     await Future.wait([
-      for (final track in validTracks.values)
-        _lyrics.getForTrack(track.id).then((value) {
-          if (value != null && value.plainText.trim().isNotEmpty) {
-            hashes[track.id] = value.contentHash;
-          }
-        }),
+      for (final trackId in relevantIds)
+        if (validTracks.containsKey(trackId))
+          _lyrics.getForTrack(trackId).then((value) {
+            if (value != null && value.plainText.trim().isNotEmpty) {
+              hashes[trackId] = value.contentHash;
+            }
+          }),
     ]);
     final valid = {
       for (final embedding in embeddings)

@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "SHARING_CONSENT_REQUIRED",
+    "message": "Turn on audio sharing in settings to contribute audio",
+    "request_id": "<uuid-2>",
+    "retryable": false
+  }
+}

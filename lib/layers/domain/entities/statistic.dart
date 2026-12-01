@@ -1,3 +1,4 @@
+import 'package:equatable/equatable.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 
 enum StatsPeriod { today, week, twoWeeks, month, allTime }
@@ -16,7 +17,7 @@ extension StatsPeriodDateRange on StatsPeriod {
   };
 }
 
-class Statistic {
+class Statistic extends Equatable {
   final int totalTracks;
   final Duration totalTime;
   final int uniqueArtists;
@@ -35,7 +36,16 @@ class Statistic {
     totalTracks: 0,
     totalTime: Duration.zero,
     uniqueArtists: 0,
-    bySource: {},
+    bySource: const {},
     period: period,
   );
+
+  @override
+  List<Object?> get props => [
+    totalTracks,
+    totalTime,
+    uniqueArtists,
+    bySource,
+    period,
+  ];
 }

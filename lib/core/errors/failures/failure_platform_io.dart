@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:owlsonic/core/errors/failures/platform_failure_kind.dart';
 
 PlatformFailureKind? platformFailureKind(Object error) {
-  if (error is SocketException || error is HttpException) {
+  if (error is SocketException ||
+      error is HttpException ||
+      error is TlsException) {
     return PlatformFailureKind.network;
   }
   if (error is PathNotFoundException) {

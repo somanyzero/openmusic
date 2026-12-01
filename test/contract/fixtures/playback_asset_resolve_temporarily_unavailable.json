@@ -1,0 +1,5 @@
+{
+  "fallback": "ALLOWED",
+  "retry_after_seconds": 300,
+  "status": "TEMPORARILY_UNAVAILABLE"
+}

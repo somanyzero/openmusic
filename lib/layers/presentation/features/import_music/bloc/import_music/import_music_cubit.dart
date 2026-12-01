@@ -62,23 +62,47 @@ class ImportMusicCubit extends Cubit<ImportMusicState> {
     if (previews.isEmpty || state is LocalTracksImporting) return;
 
     emit(const LocalTracksImporting());
-    final cloud = _cloudImport;
-    final toCloud = cloud != null && await cloud.autoUploadAllowed();
-    final result = toCloud
-        ? await _importToCloud(cloud, previews)
-        : await _importLocalTracks(previews).then(
-            (local) => ImportLocalTracksResult(
-              added: local.added,
-              failed: local.failed,
-              failures: local.failures,
-              localOnly: cloud != null && cloud.configured && !cloud.enabled,
+    try {
+      final cloud = _cloudImport;
+      final toCloud = cloud != null && await cloud.autoUploadAllowed();
+      final result = toCloud
+          ? await _importToCloud(cloud, previews)
+          : await _importLocalTracks(previews).then(
+              (local) => ImportLocalTracksResult(
+                added: local.added,
+                failed: local.failed,
+                failures: local.failures,
+                localOnly: cloud != null && cloud.configured && !cloud.enabled,
+              ),
+            );
+      // Cloud uploads may resume later from the picked paths; keep them then.
+      if (!toCloud) {
+        await _pickLocalTracks.clearPickedCache();
+      }
+      if (!isClosed) emit(LocalTracksImported(result));
+    } catch (error) {
+      if (!isClosed) {
+        emit(
+          LocalTracksImported(
+            ImportLocalTracksResult(
+              added: 0,
+              failed: previews.length,
+              failures: [Failure.fromException(error)],
             ),
-          );
-    // Cloud uploads may resume later from the picked paths; keep them then.
-    if (!toCloud) {
-      await _pickLocalTracks.clearPickedCache();
+          ),
+        );
+      }
     }
-    if (!isClosed) emit(LocalTracksImported(result));
+  }
+
+  /// Cleans up temporary picker copies when the user dismisses the confirmation
+  /// sheet without importing.
+  Future<void> discardPickedTracks() async {
+    if (state is! LocalTracksPicked) return;
+    await _pickLocalTracks.clearPickedCache();
+    if (!isClosed && state is LocalTracksPicked) {
+      emit(const ImportMusicInitial());
+    }
   }
 
   /// A 201 is a finished import (track visible at once, analysis continues in

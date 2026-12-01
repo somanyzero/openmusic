@@ -38,4 +38,39 @@ void main() {
 
     expect(selected, hasLength(MoodMapViewPolicy.maxArtworkMarkers));
   });
+
+  test('selectSpacedVisible declutters overlapping entries and counts hidden', () {
+    // 50 tracks piled at (50, 50) + 1 separated track at (150, 50).
+    final entries = List<int>.generate(51, (index) => index);
+    final clusters = MoodMapViewPolicy.selectSpacedVisible(
+      entries: entries,
+      viewport: const Rect.fromLTWH(0, 0, 200, 200),
+      positionOf: (i) => i == 50 ? const Offset(150, 50) : const Offset(50, 50),
+      isPrioritized: (i) => i == 7,
+      minSceneSpacing: 36,
+    );
+
+    expect(clusters, hasLength(2));
+    expect(clusters.first.primary, 7);
+    expect(clusters.first.hiddenCount, 49);
+    expect(clusters.last.primary, 50);
+    expect(clusters.last.hiddenCount, 0);
+  });
+
+  test('computeAutoFitMatrix zooms into a concentrated track cloud', () {
+    final cloud = List<Offset>.generate(
+      40,
+      (i) => Offset(260 + (i % 8) * 10.0, 200 + (i ~/ 8) * 12.0),
+    );
+    const canvasSize = Size(500, 500);
+    expect(MoodMapViewPolicy.shouldAutoFitOnOpen(cloud, canvasSize), isTrue);
+
+    final matrix = MoodMapViewPolicy.computeAutoFitMatrix(
+      points: cloud,
+      canvasSize: canvasSize,
+    );
+    final scale = matrix.getMaxScaleOnAxis();
+    expect(scale, greaterThan(1.5));
+    expect(scale, lessThanOrEqualTo(4.2));
+  });
 }

@@ -4,10 +4,13 @@ import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show MissingPluginException;
 
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
+import 'package:owlsonic/core/native/owlsonic_native_bridge.dart';
+import 'package:owlsonic/core/services/audio_player/ranged_provider_audio_source.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
 import 'package:owlsonic/core/utils/audio_file_name.dart';
 import 'package:owlsonic/layers/domain/entities/operation_cancellation.dart';
@@ -15,6 +18,7 @@ import 'package:owlsonic/layers/domain/entities/resolved_track_input.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/entities/track_preview.dart';
 import 'package:owlsonic/layers/domain/repositories/track_source.dart';
+import 'package:owlsonic/layers/data/datasources/remote/youtube_worker_isolate.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
@@ -23,15 +27,28 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 /// wall for this network.
 typedef YouTubeBotCheckProbe = Future<bool> Function(String videoId);
 
+/// Executes FFmpeg arguments; injectable so unit tests can verify muxed/WebM
+/// extraction without native platform channels.
+typedef YouTubeFfmpegRunner =
+    Future<bool> Function(
+      List<String> arguments,
+      OperationCancellation? cancellation,
+    );
+
 typedef _NamedClient = ({String name, YoutubeApiClient client});
 
-class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
+class YoutubeTrackSource
+    implements TrackSource, DirectDownloadSource, ProviderStreamResolver {
   YoutubeTrackSource({
     YoutubeExplode? youtube,
     YouTubeBotCheckProbe? botCheck,
+    YouTubeFfmpegRunner? ffmpegRunner,
     Dio? streamDio,
-  }) : _youtube = youtube ?? YoutubeExplode(),
+    Duration metadataTimeout = _defaultMetadataTimeout,
+  }) : _injectedYoutube = youtube,
        _botCheck = botCheck ?? _probeBotCheck,
+       _ffmpegRunner = ffmpegRunner,
+       _metadataTimeout = metadataTimeout,
        _streamDio =
            streamDio ??
            Dio(
@@ -41,13 +58,34 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
              ),
            );
 
-  final YoutubeExplode _youtube;
+  final YoutubeExplode? _injectedYoutube;
   final YouTubeBotCheckProbe _botCheck;
+  final YouTubeFfmpegRunner? _ffmpegRunner;
+  final Duration _metadataTimeout;
+
+  static const _defaultMetadataTimeout = Duration(seconds: 30);
 
   /// Audio is fetched here, not with youtube_explode's stream client: on a
   /// 403 that one re-requests the manifest and tries again with no limit,
   /// which hung downloads for minutes and kept hammering YouTube.
   final Dio _streamDio;
+  YoutubeWorkerIsolate? _worker;
+
+  YoutubeWorkerIsolate get _backgroundWorker =>
+      _worker ??= YoutubeWorkerIsolate();
+
+  void close() {
+    _streamDio.close(force: true);
+    final worker = _worker;
+    _worker = null;
+    worker?.close();
+    final injected = _injectedYoutube;
+    if (injected != null) {
+      try {
+        injected.close();
+      } catch (_) {}
+    }
+  }
 
   static void _log(String message) =>
       AppLogger.info('[YouTube] $message', operation: 'youtube.download');
@@ -75,24 +113,28 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
   @override
   Future<ResolvedTrackInput> resolve(String input) async {
     if (!canHandle(input)) throw UnsupportedSourceFailure(input);
-    if (_isPlaylist(input)) {
-      final listId = PlaylistId.parsePlaylistId(input);
-      if (listId == null) throw UnsupportedSourceFailure(input);
-      // Mixes (RD…) are generated and endless; LL/WL are private to the user.
-      if (listId.startsWith('RD') || listId == 'LL' || listId == 'WL') {
-        throw const UnsupportedMediaFailure('YouTube mix or private list');
+    try {
+      if (_isPlaylist(input)) {
+        final listId = PlaylistId.parsePlaylistId(input);
+        if (listId == null) throw UnsupportedSourceFailure(input);
+        // Mixes (RD…) are generated and endless; LL/WL are private to the user.
+        if (listId.startsWith('RD') || listId == 'LL' || listId == 'WL') {
+          throw const UnsupportedMediaFailure('YouTube mix or private list');
+        }
+        return await _resolvePlaylist(input);
       }
-      return _resolvePlaylist(input);
+      // Channels, @handles and YouTube Music album pages are not videos; reject
+      // them here with a clear failure instead of an ArgumentError.
+      final videoId = VideoId.parseVideoId(_withoutShortsQuery(input));
+      if (videoId == null) {
+        throw UnsupportedSourceFailure(input);
+      }
+      return ResolvedTrackInput.single(
+        await _explainBotCheck(videoId, () => _resolveVideo(videoId)),
+      );
+    } on TimeoutException {
+      throw const NetworkFailure();
     }
-    // Channels, @handles and YouTube Music album pages are not videos; reject
-    // them here with a clear failure instead of an ArgumentError.
-    final videoId = VideoId.parseVideoId(_withoutShortsQuery(input));
-    if (videoId == null) {
-      throw UnsupportedSourceFailure(input);
-    }
-    return ResolvedTrackInput.single(
-      await _explainBotCheck(videoId, () => _resolveVideo(videoId)),
-    );
   }
 
   /// youtube_explode reports YouTube's bot check as "video unavailable" (the
@@ -123,29 +165,36 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
   }
 
   static Future<bool> _probeBotCheck(String videoId) async {
-    final response =
-        await Dio(
-          BaseOptions(
-            connectTimeout: const Duration(seconds: 10),
-            receiveTimeout: const Duration(seconds: 10),
-          ),
-        ).post<Map<String, dynamic>>(
-          'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-          data: {
-            'videoId': videoId,
-            'context': {
-              'client': {
-                'clientName': 'ANDROID_VR',
-                'clientVersion': '1.65.10',
-                'hl': 'en',
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 10),
+      ),
+    );
+    try {
+      final response = await dio
+          .post<Map<String, dynamic>>(
+            'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+            data: {
+              'videoId': videoId,
+              'context': {
+                'client': {
+                  'clientName': 'ANDROID',
+                  'clientVersion': '20.10.38',
+                  'androidSdkVersion': 34,
+                  'hl': 'en',
+                },
               },
             },
-          },
-        );
-    final status = response.data?['playabilityStatus'];
-    return status is Map &&
-        status['status'] == 'LOGIN_REQUIRED' &&
-        isYouTubeBotCheckMessage('${status['reason']}');
+          )
+          .timeout(const Duration(seconds: 15));
+      final status = response.data?['playabilityStatus'];
+      return status is Map &&
+          status['status'] == 'LOGIN_REQUIRED' &&
+          isYouTubeBotCheckMessage('${status['reason']}');
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   /// youtube_explode only matches `/shorts/<id>` at the very end of the URL,
@@ -157,7 +206,10 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
   }
 
   Future<TrackPreview> _resolveVideo(String input) async {
-    final video = await _youtube.videos.get(input);
+    final injected = _injectedYoutube;
+    final video = injected != null
+        ? await injected.videos.get(input).timeout(_metadataTimeout)
+        : await _backgroundWorker.getVideo(input, _metadataTimeout);
     if (video.isLive) {
       throw const UnsupportedMediaFailure('YouTube live stream');
     }
@@ -165,10 +217,24 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
   }
 
   Future<ResolvedTrackInput> _resolvePlaylist(String input) async {
-    final playlist = await _youtube.playlists.get(input);
+    final injected = _injectedYoutube;
+    if (injected == null) {
+      final result = await _backgroundWorker.resolvePlaylist(
+        input,
+        _metadataTimeout,
+      );
+      if (result.tracks.isEmpty) {
+        throw const EmptyResultFailure('resolve YouTube playlist');
+      }
+      return result;
+    }
+    final playlist = await injected.playlists
+        .get(input)
+        .timeout(_metadataTimeout);
     final previews = <TrackPreview>[];
     final issues = <TrackResolutionIssue>[];
-    await for (final video in _youtube.playlists.getVideos(playlist.id)) {
+    await for (final video
+        in injected.playlists.getVideos(playlist.id).timeout(_metadataTimeout)) {
       if (video.isLive) {
         issues.add(
           TrackResolutionIssue(
@@ -231,8 +297,18 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
   );
 
   Future<List<Video>> search(String query, {int limit = 10}) async {
-    final results = await _youtube.search.search(query);
-    return results.where((video) => !video.isLive).take(limit).toList();
+    try {
+      final injected = _injectedYoutube;
+      if (injected == null) {
+        return await _backgroundWorker.search(query, limit, _metadataTimeout);
+      }
+      final results = await injected.search
+          .search(query)
+          .timeout(_metadataTimeout);
+      return results.where((video) => !video.isLive).take(limit).toList();
+    } on TimeoutException {
+      throw const NetworkFailure();
+    }
   }
 
   @override
@@ -255,10 +331,18 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
     try {
       final name = await _explainBotCheck(
         track.id,
-        () => _downloadWithFallbacks(track, output, outputName, cancellation),
+        () => _downloadWithFallbacks(
+          track,
+          output,
+          outputName,
+          cancellation,
+        ),
       );
       _log('${track.id}: done in ${watch.elapsedMilliseconds}ms');
       return name;
+    } on TimeoutException {
+      _log('${track.id}: timed out after ${watch.elapsedMilliseconds}ms');
+      throw const NetworkFailure();
     } on YouTubeFailure catch (error) {
       _log(
         '${track.id}: YouTube failure after ${watch.elapsedMilliseconds}ms: '
@@ -303,9 +387,8 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
           '${track.id}: client ${client.name} failed after '
           '${watch.elapsedMilliseconds}ms: ${_describe(error)}',
         );
-        // The probe uses Android VR, which can be blocked even when another
-        // player client still serves audio. Keep its result until all of the
-        // bounded fallback attempts fail.
+        // Keep the bot-check probe result until all bounded client fallbacks
+        // have failed, because another client can still serve playable streams.
         final botCheck = botCheckSeen || await _isBotCheck(track.id, error);
         botCheckSeen |= botCheck;
         _log(
@@ -320,6 +403,123 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
         cancellation?.throwIfCancelled();
       }
     }
+  }
+
+  /// A direct stream of [videoId] the player can read while it is fetched, or
+  /// null (keep the download-first path). Progressive MP4 (`manifest.muxed`,
+  /// `itag=18`) is preferred over adaptive `audioOnly` because YouTube enforces
+  /// a 1 MB PO-token (`403`) cutoff on `adaptiveFormats` without browser WebView
+  /// attestation, whereas `muxed` MP4 serves full ranged HTTP `206` responses.
+  @override
+  Future<ProviderStreamHandle?> acquire(String providerTrackId) =>
+      directStream(providerTrackId);
+
+  Future<YoutubeManifestSnapshot> _fetchManifestSnapshot(
+    String videoId,
+    _NamedClient client,
+  ) async {
+    final injected = _injectedYoutube;
+    if (injected == null) {
+      return _backgroundWorker.getManifest(
+        videoId,
+        client.name,
+        _manifestTimeout,
+      );
+    }
+    final manifest = await injected.videos.streams
+        .getManifest(
+          videoId,
+          ytClients: [client.client],
+          requireWatchPage: false,
+        )
+        .timeout(_manifestTimeout);
+    OfferedAudioStream toOffered(StreamInfo stream) => OfferedAudioStream(
+      url: stream.url,
+      totalBytes: stream.size.totalBytes,
+      isMp4Audio: stream.container == StreamContainer.mp4,
+      bitrate: stream.bitrate.bitsPerSecond,
+      usesRangeHeader:
+          stream.url.queryParameters['c']?.startsWith('ANDROID') == true,
+      isThrottled: stream.isThrottled,
+    );
+    return YoutubeManifestSnapshot(
+      muxedCount: manifest.muxed.length,
+      audioOnlyCount: manifest.audioOnly.length,
+      muxedOffered: [for (final s in manifest.muxed) toOffered(s)],
+      audioOnlyOffered: [for (final s in manifest.audioOnly) toOffered(s)],
+      downloadCandidates: _selectCandidateStreams(manifest)
+          .map(
+            (s) => YoutubeDownloadCandidate(
+              tag: s.tag,
+              isMuxed: s is MuxedStreamInfo,
+              containerName: s.container.name,
+              isMp4Container: s.container == StreamContainer.mp4,
+              kiloBitsPerSecond: s.bitrate.kiloBitsPerSecond.round(),
+              totalBytes: s.size.totalBytes,
+              isThrottled: s.isThrottled,
+              url: s.url,
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+
+  Future<ProviderStreamHandle?> directStream(String videoId) async {
+    Future<ProviderStreamHandle?> probeClient(_NamedClient client) async {
+      try {
+        final snapshot = await _fetchManifestSnapshot(videoId, client);
+        return chooseDirectStream(
+              snapshot.muxedOffered,
+              mimeType: 'video/mp4',
+            ) ??
+            chooseDirectStream(
+              snapshot.audioOnlyOffered,
+              mimeType: 'audio/mp4',
+            );
+      } on Object catch (error) {
+        _log(
+          '$videoId: no direct stream with ${client.name}: ${_describe(error)}',
+        );
+        return null;
+      }
+    }
+
+    // Hedged request: start client #0 immediately; if it hasn't completed after
+    // 220ms, race client #1 concurrently so tail latency is cut in half while
+    // fast/cached responses still issue only 1 request.
+    final done = Completer<ProviderStreamHandle?>();
+    var pending = 1;
+    Timer? hedgeTimer;
+
+    void finishOne(ProviderStreamHandle? result) {
+      pending--;
+      if (done.isCompleted) return;
+      if (result != null) {
+        hedgeTimer?.cancel();
+        done.complete(result);
+      } else if (pending == 0 && !(hedgeTimer?.isActive ?? false)) {
+        done.complete(null);
+      }
+    }
+
+    unawaited(probeClient(_manifestClients[0]).then(finishOne));
+    if (_manifestClients.length > 1) {
+      hedgeTimer = Timer(const Duration(milliseconds: 220), () {
+        if (done.isCompleted) return;
+        pending++;
+        unawaited(probeClient(_manifestClients[1]).then(finishOne));
+      });
+    }
+
+    final raced = await done.future;
+    hedgeTimer?.cancel();
+    if (raced != null) return raced;
+
+    for (var i = 2; i < _manifestClients.length; i++) {
+      final fallback = await probeClient(_manifestClients[i]);
+      if (fallback != null) return fallback;
+    }
+    return null;
   }
 
   static const _stallTimeout = Duration(seconds: 30);
@@ -378,21 +578,26 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
 
   static const _manifestTimeout = Duration(seconds: 45);
 
-  /// In order. Measured on a bot-flagged VPN IP (2026-10-12): these handed
-  /// out playable audio for an unflagged video; TV, web and music clients
-  /// failed even there.
+  /// Ordered player clients. `androidSdkless` and `android` (without watch-page
+  /// HTML scraping) serve progressive `itag=18` MP4 streams without PO tokens;
+  /// `androidVr` is avoided because YouTube gates it behind `LOGIN_REQUIRED`
+  /// bot checks on consumer and VPN networks.
   static final _manifestClients = <_NamedClient>[
     (name: 'androidSdkless', client: YoutubeApiClient.androidSdkless),
-    (name: 'androidVr', client: YoutubeApiClient.androidVr),
+    (name: 'android', client: YoutubeApiClient.android),
     (name: 'ios', client: YoutubeApiClient.ios),
   ];
 
-  /// Range size per request; YouTube throttles single requests above ~10 MB.
-  static const _chunkSize = 10 * 1024 * 1024;
+  /// Range size per request. YouTube's Android-client `googlevideo.com` URLs
+  /// return HTTP 403 on multi-megabyte Range requests; 512 KB chunks reliably
+  /// receive HTTP 206 Partial Content.
+  static const _chunkSize = 512 * 1024;
+  static const _minChunkSize = 256 * 1024;
   static const _chunkAttempts = 3;
 
-  /// Ranged GETs with a bounded retry. A 403 means YouTube rejected this
-  /// signed URL: give up on the client at once, the caller tries the next.
+  /// Ranged GETs with a bounded retry. If a 403 happens on a chunk larger than
+  /// [_minChunkSize], halve the chunk size and retry once; otherwise give up
+  /// on the client at once so the caller tries the next client.
   @visibleForTesting
   Future<void> fetchAudio(
     String videoId,
@@ -406,10 +611,11 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
     final rangeHeader = url.queryParameters['c']?.startsWith('ANDROID') == true;
     var received = 0;
     var failures = 0;
+    var currentChunkSize = chunkSize;
     final watch = Stopwatch()..start();
     while (received < total) {
       cancellation?.throwIfCancelled();
-      final to = math.min(received + chunkSize, total) - 1;
+      final to = math.min(received + currentChunkSize, total) - 1;
       final cancelToken = CancelToken();
       final cancelled = cancellation?.whenCancelled.then((_) {
         if (!cancelToken.isCancelled) cancelToken.cancel();
@@ -430,6 +636,11 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
           ),
           cancelToken: cancelToken,
         );
+        final isFullSingleSlice = received == 0 && to == total - 1;
+        if (response.statusCode != HttpStatus.partialContent &&
+            !(isFullSingleSlice && response.statusCode == HttpStatus.ok)) {
+          throw const ParseFailure();
+        }
         final before = received;
         await pipeWithStallTimeout(
           response.data!.stream.map((bytes) {
@@ -441,10 +652,14 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
         );
         if (received == before) throw const ParseFailure();
         failures = 0;
-        _log(
-          '$videoId: ${received * 100 ~/ total}% '
-          '($received/$total bytes, ${watch.elapsedMilliseconds}ms)',
-        );
+        final prevPct = before * 100 ~/ total;
+        final pct = received * 100 ~/ total;
+        if (received >= total || (pct ~/ 25) > (prevPct ~/ 25)) {
+          _log(
+            '$videoId: $pct% '
+            '($received/$total bytes, ${watch.elapsedMilliseconds}ms)',
+          );
+        }
       } catch (error) {
         if (!cancelToken.isCancelled) cancelToken.cancel();
         if (error is OperationCancelledException) rethrow;
@@ -456,12 +671,79 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
           '$videoId: chunk at $received failed'
           '${status == null ? '' : ' (HTTP $status)'}: ${_describe(error)}',
         );
+        if (status == 403 && currentChunkSize > _minChunkSize) {
+          currentChunkSize = math.max(_minChunkSize, currentChunkSize ~/ 2);
+          _log(
+            '$videoId: retrying at $received with smaller chunk '
+            '($currentChunkSize bytes)',
+          );
+          continue;
+        }
         if (status == 403 || ++failures >= _chunkAttempts) rethrow;
         await Future<void>.delayed(Duration(seconds: failures));
       } finally {
         unawaited(cancelled);
       }
     }
+  }
+
+  static List<StreamInfo> _selectCandidateStreams(StreamManifest manifest) {
+    final candidates = <StreamInfo>[];
+    final muxedMp4 = manifest.muxed
+        .where(
+          (stream) =>
+              stream.container == StreamContainer.mp4 &&
+              stream.size.totalBytes > 0,
+        )
+        .toList();
+    if (muxedMp4.isNotEmpty) {
+      candidates.add(muxedMp4.withHighestBitrate());
+    }
+    final audioOnly = manifest.audioOnly
+        .where((stream) => stream.size.totalBytes > 0)
+        .toList();
+    if (audioOnly.isNotEmpty) {
+      final mp4Audio = audioOnly
+          .where((stream) => stream.container == StreamContainer.mp4)
+          .toList();
+      candidates.add(
+        (mp4Audio.isNotEmpty ? mp4Audio : audioOnly).withHighestBitrate(),
+      );
+    }
+    return candidates;
+  }
+
+  Future<bool> _runFfmpeg(
+    List<String> arguments,
+    File converted,
+    OperationCancellation? cancellation,
+  ) async {
+    final runner = _ffmpegRunner;
+    if (runner != null) {
+      final ok = await runner(arguments, cancellation);
+      cancellation?.throwIfCancelled();
+      return ok && await converted.exists() && await converted.length() > 0;
+    }
+    final done = Completer<void>();
+    final session = await FFmpegKit.executeWithArgumentsAsync(arguments, (_) {
+      if (!done.isCompleted) done.complete();
+    });
+    unawaited(
+      cancellation?.whenCancelled.then((_) {
+        final sessionId = session.getSessionId();
+        if (sessionId != null) {
+          FFmpegKit.cancel(sessionId);
+        } else {
+          FFmpegKit.cancel();
+        }
+      }),
+    );
+    await done.future;
+    cancellation?.throwIfCancelled();
+    final code = await session.getReturnCode();
+    return ReturnCode.isSuccess(code) &&
+        await converted.exists() &&
+        await converted.length() > 0;
   }
 
   Future<String> _downloadWith(
@@ -472,41 +754,72 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
     OperationCancellation? cancellation,
   ) async {
     final watch = Stopwatch()..start();
-    // An explicit client list: with none, youtube_explode silently retries
-    // with the TV client, one more request that today fails anyway.
-    final manifest = await _youtube.videos.streams
-        .getManifest(track.id, ytClients: [client.client])
-        .timeout(_manifestTimeout);
+    // Explicit client list + requireWatchPage: false avoids scraping the web
+    // watch page (often bot-checked on VPN IPs) and skips silent TV retries.
+    final snapshot = await _fetchManifestSnapshot(track.id, client);
     _log(
       '${track.id}: client ${client.name} manifest in '
-      '${watch.elapsedMilliseconds}ms, ${manifest.audioOnly.length} audio streams',
+      '${watch.elapsedMilliseconds}ms, '
+      '${snapshot.muxedCount} muxed / ${snapshot.audioOnlyCount} audioOnly streams',
     );
-    if (manifest.audioOnly.isEmpty) {
+    final candidates = snapshot.downloadCandidates;
+    if (candidates.isEmpty) {
       throw const UnsupportedMediaFailure('YouTube audio stream');
     }
-    final mp4Streams = manifest.audioOnly
-        .where((stream) => stream.container == StreamContainer.mp4)
-        .toList();
-    final selected = (mp4Streams.isNotEmpty ? mp4Streams : manifest.audioOnly)
-        .withHighestBitrate();
+
+    for (var i = 0; i < candidates.length; i++) {
+      final selected = candidates[i];
+      try {
+        return await _downloadStreamCandidate(
+          track,
+          selected,
+          output,
+          outputName,
+          cancellation,
+        );
+      } on OperationCancelledException {
+        rethrow;
+      } catch (error) {
+        if (i + 1 >= candidates.length) rethrow;
+        cancellation?.throwIfCancelled();
+        _log(
+          '${track.id}: stream itag ${selected.tag} failed '
+          '(${_describe(error)}), trying fallback stream in same manifest',
+        );
+      }
+    }
+    throw const UnsupportedMediaFailure('YouTube audio stream');
+  }
+
+  Future<String> _downloadStreamCandidate(
+    TrackPreview track,
+    YoutubeDownloadCandidate selected,
+    File output,
+    String outputName,
+    OperationCancellation? cancellation,
+  ) async {
+    final isMuxed = selected.isMuxed;
     _log(
-      '${track.id}: stream itag ${selected.tag}, ${selected.container.name}, '
-      '${selected.bitrate.kiloBitsPerSecond.round()} kbit/s, '
-      '${selected.size.totalBytes} bytes, throttled=${selected.isThrottled}',
+      '${track.id}: stream itag ${selected.tag} (${isMuxed ? 'muxed' : 'audioOnly'}), '
+      '${selected.containerName}, '
+      '${selected.kiloBitsPerSecond} kbit/s, '
+      '${selected.totalBytes} bytes, throttled=${selected.isThrottled}',
     );
-    final sourceExtension = selected.container == StreamContainer.mp4
-        ? 'm4a'
-        : selected.container.name;
+    final sourceExtension = isMuxed
+        ? 'mp4'
+        : (selected.isMp4Container ? 'm4a' : selected.containerName);
     final part = File('${output.path}.$sourceExtension.part');
+    final converted = File('${output.path}.remux.m4a');
 
     try {
       if (await part.exists()) await part.delete();
+      if (await converted.exists()) await converted.delete();
       final sink = part.openWrite();
       try {
         await fetchAudio(
           track.id,
           selected.url,
-          selected.size.totalBytes,
+          selected.totalBytes,
           sink,
           cancellation,
         );
@@ -516,30 +829,102 @@ class YoutubeTrackSource implements TrackSource, DirectDownloadSource {
       }
       cancellation?.throwIfCancelled();
 
-      if (selected.container == StreamContainer.mp4) {
+      if (!isMuxed && selected.isMp4Container) {
         await part.rename(output.path);
+      } else if (isMuxed) {
+        if (_ffmpegRunner == null &&
+            selected.isMp4Container &&
+            OwlsonicNativeBridge.instance.isAvailable) {
+          final rustExtracted = await OwlsonicNativeBridge.instance
+              .extractMp4Audio(
+                inputPath: part.path,
+                outputPath: converted.path,
+              );
+          cancellation?.throwIfCancelled();
+          if (rustExtracted &&
+              await converted.exists() &&
+              await converted.length() > 0) {
+            await converted.rename(output.path);
+            if (await part.exists()) await part.delete();
+            _log('${track.id}: extracted M4A via native Rust remuxer');
+            return outputName;
+          }
+          if (await converted.exists()) await converted.delete();
+        }
+        try {
+          var extracted = await _runFfmpeg(
+            [
+              '-y',
+              '-i',
+              part.path,
+              '-map',
+              '0:a:0',
+              '-vn',
+              '-c:a',
+              'copy',
+              converted.path,
+            ],
+            converted,
+            cancellation,
+          );
+          if (!extracted) {
+            if (await converted.exists()) await converted.delete();
+            extracted = await _runFfmpeg(
+              [
+                '-y',
+                '-i',
+                part.path,
+                '-vn',
+                '-c:a',
+                'aac',
+                '-b:a',
+                '192k',
+                converted.path,
+              ],
+              converted,
+              cancellation,
+            );
+          }
+          if (!extracted) {
+            throw const UnsupportedMediaFailure('YouTube audio extraction');
+          }
+          await converted.rename(output.path);
+          if (await part.exists()) await part.delete();
+        } on MissingPluginException {
+          // Platforms without FFmpegKit (e.g. Linux desktop) can still play
+          // the MP4/AAC container directly.
+          if (selected.isMp4Container) {
+            await part.rename(output.path);
+          } else {
+            rethrow;
+          }
+        }
       } else {
-        final session = await FFmpegKit.executeWithArguments([
-          '-i',
-          part.path,
-          '-vn',
-          '-c:a',
-          'aac',
-          '-b:a',
-          '256k',
-          '-y',
-          output.path,
-        ]);
-        final code = await session.getReturnCode();
-        if (!ReturnCode.isSuccess(code) || !await output.exists()) {
+        final transcoded = await _runFfmpeg(
+          [
+            '-y',
+            '-i',
+            part.path,
+            '-vn',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '256k',
+            converted.path,
+          ],
+          converted,
+          cancellation,
+        );
+        if (!transcoded) {
           throw const UnsupportedMediaFailure('YouTube audio conversion');
         }
-        await part.delete();
+        await converted.rename(output.path);
+        if (await part.exists()) await part.delete();
       }
       return outputName;
     } catch (_) {
       if (await part.exists()) await part.delete();
-      if (await output.exists()) await output.delete();
+      if (await converted.exists()) await converted.delete();
       rethrow;
     }
   }

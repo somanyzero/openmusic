@@ -2,6 +2,7 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/ui/widgets/import_rights_notice.dart';
+import 'package:owlsonic/layers/presentation/features/import_music/ui/widgets/import_storage_selector.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/resolved_track_input.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
@@ -109,6 +110,8 @@ class _ImportLinkTabState extends State<ImportLinkTab> {
                 ],
               ),
               const SizedBox(height: 12),
+              const ImportStorageSelector(),
+              const SizedBox(height: 10),
               const ImportRightsNotice(),
               const SizedBox(height: 20),
               if (lookingUp)

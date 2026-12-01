@@ -125,11 +125,14 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
   @override
   bool get isEnabled => _enabled;
 
-  Future<void> _enqueue(Future<void> Function() action) {
+  Future<void> _enqueue(
+    Future<void> Function() action, {
+    bool disableOnError = false,
+  }) {
     final next = _pending
         .then((_) => action().timeout(const Duration(seconds: 5)))
         .catchError((Object _) {
-          _enabled = false;
+          if (disableOnError) _enabled = false;
         });
     _pending = next;
     return next;
@@ -142,8 +145,14 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
     return _enqueue(() async {
       if (!_enabled || generation != _generation) {
         if (_initialized) {
-          await _transport.reset();
-          await _transport.disable();
+          try {
+            await _transport.reset().timeout(const Duration(seconds: 2));
+            _needsReset = false;
+          } catch (_) {
+            _needsReset = true;
+          } finally {
+            await _transport.disable();
+          }
         }
         _firstPlayback = false;
         await _firstPlaybackStore.save(false);
@@ -195,7 +204,7 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
         _needsReset = false;
       }
       if (generation == _generation && _enabled) await _transport.enable();
-    });
+    }, disableOnError: _enabled);
   }
 
   /// Called on every authentication epoch change, including sign-out.
@@ -245,7 +254,14 @@ class PostHogAnalyticsTracker implements AnalyticsTracker {
       if (!_enabled || generation != _generation) return;
       safe['app_version'] = _version;
       safe['build_number'] = _build;
-      await _transport.capture(name, safe);
+      try {
+        await _transport.capture(name, safe);
+      } catch (_) {
+        if (name == 'first_playback_started' && generation == _generation) {
+          _firstPlayback = false;
+        }
+        rethrow;
+      }
       if (name == 'first_playback_started') {
         await _firstPlaybackStore.save(true);
       }

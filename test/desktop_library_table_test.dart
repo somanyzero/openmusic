@@ -14,6 +14,8 @@ import 'package:owlsonic/layers/presentation/features/library/ui/library_screen.
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/download_status/download_status_cubit.dart';
 
+import 'support/ux_harness.dart' show DiskAssetLoader;
+
 void main() {
   const preferencesChannel = MethodChannel(
     'plugins.flutter.io/shared_preferences',
@@ -57,6 +59,7 @@ void main() {
     );
     await tester.pumpWidget(
       EasyLocalization(
+        assetLoader: const DiskAssetLoader(),
         supportedLocales: const [Locale('en'), Locale('ru')],
         path: 'assets/translations',
         fallbackLocale: const Locale('en'),

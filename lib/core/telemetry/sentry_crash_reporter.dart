@@ -116,6 +116,10 @@ final class SentryCrashReporter implements CrashReporter {
           scope
             ..setTag('operation', safeOperation(operation))
             ..level = fatal ? SentryLevel.fatal : SentryLevel.error;
+          final safeId = safeOccurrenceId(occurrenceId);
+          if (safeId != null) {
+            scope.setTag('occurrence_id', safeId);
+          }
         },
       );
     } catch (_) {}
@@ -149,6 +153,12 @@ String safeOperation(String operation) =>
     RegExp(r'^[a-zA-Z0-9_.]{1,80}$').hasMatch(operation)
     ? operation
     : 'application.unknown';
+
+String? safeOccurrenceId(String? occurrenceId) =>
+    occurrenceId != null &&
+        RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(occurrenceId)
+    ? occurrenceId
+    : null;
 
 bool isExpectedTelemetryError(Object error) {
   if (error is OwlSonicApiException) {
@@ -193,9 +203,19 @@ SentryEvent? scrubEvent(SentryEvent event, Hint hint) {
   event.transaction = null;
   event.culprit = null;
   event.serverName = null;
-  event.tags?.removeWhere((key, _) => key != 'operation');
+  event.tags?.removeWhere(
+    (key, _) => key != 'operation' && key != 'occurrence_id',
+  );
   if (event.tags?['operation'] case final String operation) {
     event.tags!['operation'] = safeOperation(operation);
+  }
+  if (event.tags?['occurrence_id'] case final String rawId) {
+    final safeId = safeOccurrenceId(rawId);
+    if (safeId == null) {
+      event.tags!.remove('occurrence_id');
+    } else {
+      event.tags!['occurrence_id'] = safeId;
+    }
   }
   return event;
 }

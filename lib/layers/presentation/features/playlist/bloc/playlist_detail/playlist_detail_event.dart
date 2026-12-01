@@ -17,10 +17,11 @@ class PlaylistDetailLoad extends PlaylistDetailEvent {
 
 class PlaylistDetailRemoveTrack extends PlaylistDetailEvent {
   final String trackId;
-  const PlaylistDetailRemoveTrack(this.trackId);
+  final int? index;
+  const PlaylistDetailRemoveTrack(this.trackId, {this.index});
 
   @override
-  List<Object> get props => [trackId];
+  List<Object?> get props => [trackId, index];
 }
 
 class PlaylistDetailAddTrack extends PlaylistDetailEvent {

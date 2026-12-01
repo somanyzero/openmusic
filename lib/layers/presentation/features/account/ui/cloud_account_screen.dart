@@ -4,6 +4,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/legal_links.dart';
 import 'package:owlsonic/core/app_router/app_router_names.dart';
+import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_exception.dart';
 import 'package:owlsonic/core/services/cloud/cloud_offline_library.dart';
 import 'package:owlsonic/core/services/cloud/cloud_sync_coordinator.dart';
@@ -23,11 +24,16 @@ class CloudAccountScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final desktop = AppLayout.isDesktopPlatform;
     return Scaffold(
       backgroundColor: AppColors.bg,
       appBar: AppBar(
         backgroundColor: AppColors.bg,
-        title: Text(context.tr('cloud.title'), style: AppText.display3),
+        automaticallyImplyLeading: !desktop,
+        title: Text(
+          context.tr('cloud.title'),
+          style: desktop ? AppText.display2 : AppText.display3,
+        ),
       ),
       body: BlocBuilder<CloudAccountCubit, CloudAccountState>(
         builder: (context, state) => Center(
@@ -66,8 +72,12 @@ class CloudAccountScreen extends StatelessWidget {
 
 String cloudErrorText(BuildContext context, OwlSonicApiException error) {
   if (error.isNetwork) return context.tr('cloud.errors.network');
+  final mapped = authMessageFor(error);
+  final base = mapped.key == 'auth.errors.generic' && error.message.isNotEmpty
+      ? error.message
+      : context.tr(mapped.key, namedArgs: mapped.args);
   final request = error.requestId == null ? '' : ' (${error.requestId})';
-  return '${error.message}$request';
+  return '$base$request';
 }
 
 class _AuthForm extends StatefulWidget {
@@ -322,44 +332,10 @@ class _AccountPanel extends StatelessWidget {
   }
 
   Future<void> _confirmDelete(BuildContext context) async {
-    final controller = TextEditingController();
     final password = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text(context.tr('cloud.deleteAccount'), style: AppText.display3),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              context.tr('cloud.deleteAccountConfirm'),
-              style: AppText.bodyM,
-            ),
-            TextField(
-              controller: controller,
-              obscureText: true,
-              decoration: InputDecoration(
-                labelText: context.tr('cloud.password'),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(context.tr('common.cancel')),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, controller.text),
-            child: Text(
-              context.tr('cloud.deleteAccount'),
-              style: const TextStyle(color: AppColors.error),
-            ),
-          ),
-        ],
-      ),
+      builder: (_) => const _DeleteAccountDialog(),
     );
-    controller.dispose();
     if (password == null || password.isEmpty || !context.mounted) return;
     await context.read<CloudAccountCubit>().deleteAccount(password);
   }
@@ -486,7 +462,10 @@ class _AccountPanel extends StatelessWidget {
             ],
           ),
         ),
-        if (state.migrationCount > 0 || state.migrating) ...[
+        if (state.needsLocalSyncConsent) ...[
+          const SizedBox(height: AppSpacing.l),
+          _LocalSyncConsentCard(state: state),
+        ] else if (state.migrationCount > 0 || state.migrating) ...[
           const SizedBox(height: AppSpacing.l),
           _MigrationCard(state: state),
         ],
@@ -855,6 +834,102 @@ class _MigrationCard extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _LocalSyncConsentCard extends StatelessWidget {
+  const _LocalSyncConsentCard({required this.state});
+  final CloudAccountState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final cubit = context.read<CloudAccountCubit>();
+    return Container(
+      key: const ValueKey('cloud-local-sync-consent-card'),
+      padding: const EdgeInsets.all(AppSpacing.l),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: AppRadius.cardBR,
+        border: Border.all(color: AppColors.accent.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(context.tr('cloud.localSyncPromptTitle'), style: AppText.label),
+          const SizedBox(height: AppSpacing.s),
+          Text(
+            context.tr(
+              'cloud.localSyncPromptBody',
+              namedArgs: {'count': '${state.localSyncItemCount}'},
+            ),
+            style: AppText.bodyXS,
+          ),
+          const SizedBox(height: AppSpacing.m),
+          FilledButton(
+            key: const ValueKey('cloud-local-sync-allow'),
+            onPressed: cubit.allowLocalLibrarySync,
+            child: Text(context.tr('cloud.localSyncAllow')),
+          ),
+          const SizedBox(height: AppSpacing.s),
+          OutlinedButton(
+            key: const ValueKey('cloud-local-sync-decline'),
+            onPressed: cubit.declineLocalLibrarySync,
+            child: Text(context.tr('cloud.localSyncKeepLocal')),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: Text(context.tr('cloud.deleteAccount'), style: AppText.display3),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(context.tr('cloud.deleteAccountConfirm'), style: AppText.bodyM),
+          TextField(
+            controller: _controller,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: context.tr('cloud.password'),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(context.tr('common.cancel')),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: Text(
+            context.tr('cloud.deleteAccount'),
+            style: const TextStyle(color: AppColors.error),
+          ),
+        ),
+      ],
     );
   }
 }

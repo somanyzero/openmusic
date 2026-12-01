@@ -94,21 +94,43 @@ class VerifyEmailCubit extends Cubit<VerifyEmailState> {
   DateTime? _expiresAt;
 
   Future<void> initialize() async {
-    final pending = await _auth.pendingVerification();
-    if (isClosed) return;
-    if (pending == null) {
-      emit(state.copyWith(status: VerifyEmailStatus.missing));
-      return;
+    try {
+      final pending = await _auth.pendingVerification();
+      if (isClosed) return;
+      if (pending == null) {
+        emit(state.copyWith(status: VerifyEmailStatus.missing));
+        return;
+      }
+      _resendAt = pending.resendAvailableAt;
+      _expiresAt = pending.codeExpiresAt;
+      emit(
+        state.copyWith(status: VerifyEmailStatus.ready, email: pending.email),
+      );
+      _startTimerIfNeeded();
+    } catch (_) {
+      if (!isClosed) {
+        emit(state.copyWith(status: VerifyEmailStatus.missing));
+      }
     }
-    _resendAt = pending.resendAvailableAt;
-    _expiresAt = pending.codeExpiresAt;
-    emit(state.copyWith(status: VerifyEmailStatus.ready, email: pending.email));
+  }
+
+  void _startTimerIfNeeded() {
+    _timer?.cancel();
     _tick();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    final now = _now();
+    final needsTimer =
+        (_resendAt != null && _resendAt!.isAfter(now)) ||
+        (_expiresAt != null && _expiresAt!.isAfter(now));
+    if (needsTimer) {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    }
   }
 
   void _tick() {
-    if (isClosed) return;
+    if (isClosed) {
+      _timer?.cancel();
+      return;
+    }
     final now = _now();
     final resendAt = _resendAt;
     final left = resendAt == null || !resendAt.isAfter(now)
@@ -118,6 +140,9 @@ class VerifyEmailCubit extends Cubit<VerifyEmailState> {
     final expired = expiresAt != null && !expiresAt.isAfter(now);
     if (left != state.resendSecondsLeft || expired != state.codeExpired) {
       emit(state.copyWith(resendSecondsLeft: left, codeExpired: expired));
+    }
+    if (left == 0 && (expiresAt == null || expired)) {
+      _timer?.cancel();
     }
   }
 
@@ -133,6 +158,7 @@ class VerifyEmailCubit extends Cubit<VerifyEmailState> {
       await _auth.verifyEmail(email: state.email, code: code);
       unawaited(_analytics.logEvent('registration_completed'));
       if (!isClosed) {
+        _timer?.cancel();
         emit(state.copyWith(submitting: false, status: VerifyEmailStatus.done));
       }
     } on OwlSonicApiException catch (error) {
@@ -143,6 +169,22 @@ class VerifyEmailCubit extends Cubit<VerifyEmailState> {
           submitting: false,
           error: authMessageFor(error),
           codeDead: state.codeDead || error.code == 'CODE_ATTEMPTS_EXCEEDED',
+        ),
+      );
+      _startTimerIfNeeded();
+    } catch (error) {
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          submitting: false,
+          error: authMessageFor(
+            const OwlSonicApiException(
+              kind: OwlSonicApiErrorKind.network,
+              code: 'unexpected_error',
+              message: 'Unexpected client failure',
+              retryable: true,
+            ),
+          ),
         ),
       );
     }
@@ -164,12 +206,27 @@ class VerifyEmailCubit extends Cubit<VerifyEmailState> {
           notice: const AuthMessage('auth.verify.codeSent'),
         ),
       );
-      _tick();
+      _startTimerIfNeeded();
     } on OwlSonicApiException catch (error) {
       if (isClosed) return;
       _applyRetryAfter(error);
       emit(state.copyWith(resending: false, error: authMessageFor(error)));
-      _tick();
+      _startTimerIfNeeded();
+    } catch (error) {
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          resending: false,
+          error: authMessageFor(
+            const OwlSonicApiException(
+              kind: OwlSonicApiErrorKind.network,
+              code: 'unexpected_error',
+              message: 'Unexpected client failure',
+              retryable: true,
+            ),
+          ),
+        ),
+      );
     }
   }
 

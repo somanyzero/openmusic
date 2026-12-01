@@ -60,12 +60,12 @@ class InstallationIdentity {
     return Platform.operatingSystem;
   }
 
-  static String? get deviceName {
-    try {
-      final name = Platform.localHostname.trim();
-      return name.isEmpty ? null : name;
-    } catch (_) {
-      return null;
-    }
-  }
+  static String? get deviceName => switch (platform) {
+    'android' => 'Android',
+    'ios' => 'iOS',
+    'macos' => 'macOS',
+    'windows' => 'Windows',
+    'linux' => 'Linux',
+    _ => null,
+  };
 }

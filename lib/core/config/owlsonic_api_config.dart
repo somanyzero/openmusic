@@ -29,6 +29,7 @@ class OwlSonicApiConfig {
     this.connectTimeout = const Duration(seconds: 10),
     this.requestTimeout = const Duration(seconds: 30),
     this.uploadTimeout = const Duration(minutes: 10),
+    this.maxTransientRetries = 0,
   }) : baseUri = _parse(baseUrl);
 
   factory OwlSonicApiConfig.fromEnvironment() => OwlSonicApiConfig(
@@ -36,6 +37,7 @@ class OwlSonicApiConfig {
       const String.fromEnvironment('OWLSONIC_ENV', defaultValue: 'development'),
     ),
     baseUrl: const String.fromEnvironment('OWLSONIC_API_BASE_URL'),
+    maxTransientRetries: 2,
   );
 
   final OwlSonicEnvironment environment;
@@ -43,6 +45,7 @@ class OwlSonicApiConfig {
   final Duration connectTimeout;
   final Duration requestTimeout;
   final Duration uploadTimeout;
+  final int maxTransientRetries;
 
   bool get isConfigured => baseUri != null;
 

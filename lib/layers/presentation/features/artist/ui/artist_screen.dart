@@ -12,6 +12,7 @@ import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization
 import 'package:owlsonic/layers/presentation/shared/blocs/download_status/download_status_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/artist/ui/widgets/artist_cover.dart';
+import 'package:owlsonic/layers/presentation/features/artist_catalog/ui/artist_catalog_screen.dart';
 import 'package:owlsonic/layers/presentation/features/track/ui/widgets/sheets/track_context_sheets.dart';
 import 'package:owlsonic/layers/presentation/features/track/ui/widgets/track_item.dart';
 
@@ -347,6 +348,23 @@ class _DesktopArtistContent extends StatelessWidget {
                             imageUrl: artist.coverImageUrls.isEmpty
                                 ? null
                                 : artist.coverImageUrls.first,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        height: 48,
+                        child: OutlinedButton.icon(
+                          onPressed: () => openArtistByName(
+                            context,
+                            artist.name,
+                            seedTrack: tracks.firstOrNull,
+                          ),
+                          icon: const Icon(
+                            Icons.library_music_outlined,
+                            size: 18,
+                          ),
+                          label: Text(
+                            context.tr('artistCatalog.browseCatalog'),
                           ),
                         ),
                       ),

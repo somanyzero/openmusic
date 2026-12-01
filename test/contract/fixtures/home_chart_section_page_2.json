@@ -1,0 +1,63 @@
+{
+  "chart": {
+    "chart_kind": "top_songs",
+    "data_source": "operator_import",
+    "freshness": "fresh",
+    "observed_at": "<timestamp>",
+    "provider": "spotify",
+    "provider_status": "NEVER_SYNCED",
+    "ranking_basis": "synthetic spotify chart for tests",
+    "refreshed_at": "<timestamp>",
+    "region": "global"
+  },
+  "id": "spotify_top",
+  "items": [
+    {
+      "artists": [
+        "Artist 3"
+      ],
+      "availability": "unknown",
+      "chart": {
+        "provider": "spotify",
+        "provider_track_id": "spotify-3",
+        "rank": 3
+      },
+      "duration_ms": 180000,
+      "has_artwork": false,
+      "item_ref": {
+        "id": "<uuid-3>",
+        "kind": "chart_entry"
+      },
+      "provider_hint": {
+        "provider": "spotify",
+        "provider_track_id": "spotify-3"
+      },
+      "reason": null,
+      "title": "Song 3"
+    },
+    {
+      "artists": [
+        "Artist 4"
+      ],
+      "availability": "unknown",
+      "chart": {
+        "provider": "spotify",
+        "provider_track_id": "spotify-4",
+        "rank": 4
+      },
+      "duration_ms": 180000,
+      "has_artwork": false,
+      "item_ref": {
+        "id": "<uuid-4>",
+        "kind": "chart_entry"
+      },
+      "provider_hint": {
+        "provider": "spotify",
+        "provider_track_id": "spotify-4"
+      },
+      "reason": null,
+      "title": "Song 4"
+    }
+  ],
+  "next_cursor": "<cursor>"
+}

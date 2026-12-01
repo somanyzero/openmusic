@@ -4,8 +4,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:owlsonic/core/app_router/app_router_names.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/layers/presentation/features/home/ui/desktop_home.dart';
+import 'package:owlsonic/layers/presentation/features/wave/ui/wave_mix_panel.dart';
+import 'package:owlsonic/layers/presentation/features/home/ui/new_releases_shelf.dart';
+import 'package:owlsonic/layers/presentation/features/home/ui/shared_home_sections.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/playlist.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
@@ -58,6 +62,11 @@ class HomeScreen extends StatelessWidget {
                     ? CustomScrollView(
                         slivers: [
                           SliverToBoxAdapter(child: _buildHeader(context)),
+                          const SliverToBoxAdapter(child: ExploreMusicCard()),
+                          const SliverToBoxAdapter(
+                            child: NewReleasesShelf(horizontalPadding: 24),
+                          ),
+                          const SliverToBoxAdapter(child: SharedHomeSections()),
                           const SliverFillRemaining(
                             hasScrollBody: false,
                             child: MobileEmptyHome(),
@@ -70,12 +79,23 @@ class HomeScreen extends StatelessWidget {
                           SliverToBoxAdapter(
                             child: _LibraryHero(count: state.tracks.length),
                           ),
+                          const SliverToBoxAdapter(child: ExploreMusicCard()),
                           const SliverToBoxAdapter(
                             child: WaveCard(
                               dense: true,
                               padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
                             ),
                           ),
+                          const SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 24),
+                              child: WaveMixPanel(),
+                            ),
+                          ),
+                          const SliverToBoxAdapter(
+                            child: NewReleasesShelf(horizontalPadding: 24),
+                          ),
+                          const SliverToBoxAdapter(child: SharedHomeSections()),
                           SliverToBoxAdapter(
                             child: _RecentlyAddedSection(tracks: state.tracks),
                           ),
@@ -115,6 +135,44 @@ class HomeScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Entry into the global catalog. A pure shortcut: Home has no catalog feed
+/// (the backend offers none), so nothing is fetched or invented here.
+class ExploreMusicCard extends StatelessWidget {
+  const ExploreMusicCard({super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+    child: AppSurface(
+      key: const ValueKey('home-explore-music'),
+      onTap: () => context.pushNamed(AppRouterNames.catalog),
+      radius: AppRadius.card,
+      padding: const EdgeInsets.fromLTRB(16, 8, 12, 8),
+      child: Row(
+        children: [
+          const Icon(Icons.public, size: 22, color: AppColors.textSub),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(context.tr('catalog.explore'), style: AppText.display3),
+                Text(
+                  context.tr('catalog.exploreSubtitle'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.bodyS,
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.chevron_right, color: AppColors.muted),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Home before any music exists. The cloud library may still be loading, in
@@ -339,9 +397,12 @@ class _TrackShelf extends StatelessWidget {
                 return _ShelfCard(
                   track: track,
                   size: artSize,
-                  onTap: () => context.read<PlayerBloc>().add(
-                    PlayerQueueSet(tracks, startTrack: track),
-                  ),
+                  onTap: () {
+                    if (!track.isReadyToPlay) return;
+                    context.read<PlayerBloc>().add(
+                      PlayerQueueSet(tracks, startTrack: track),
+                    );
+                  },
                 );
               },
             ),
@@ -414,12 +475,10 @@ class _HistorySection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      onTap: () => showModalBottomSheet<void>(
-        context: context,
-        isScrollControlled: true,
-        useRootNavigator: true,
-        useSafeArea: true,
-        backgroundColor: AppColors.sheetSurface,
+      onTap: () => AdaptivePresentation.showSurface<void>(
+        context,
+        maxWidth: 560,
+        maxHeight: 680,
         builder: (_) => const HistorySheet(),
       ),
 

@@ -95,10 +95,16 @@ class AddTrackUseCase {
     }
     final source = trackResolver.resolveByType(resolved.sourceType);
     final outcomes = await _addAll(source, resolved.tracks);
-    final addedTracks = outcomes
-        .map((outcome) => outcome.track)
-        .whereType<Track>()
-        .toList();
+    final seenAddedIds = <String>{};
+    final addedTracks = <Track>[
+      for (final outcome in outcomes)
+        if (outcome.track != null && seenAddedIds.add(outcome.track!.id))
+          outcome.track!,
+    ];
+    final newlyCreatedIds = <String>{
+      for (final outcome in outcomes)
+        if (outcome.track != null && !outcome.existed) outcome.track!.id,
+    };
     final failures = outcomes
         .map((outcome) => outcome.failure)
         .whereType<AddTrackItemFailure>()
@@ -160,10 +166,14 @@ class AddTrackUseCase {
       failures: failures,
       playlist: playlist,
       playlistFailure: playlistFailure,
-      existingTrackIds: outcomes
-          .where((outcome) => outcome.existed)
-          .map((outcome) => outcome.track!.id)
-          .toSet(),
+      existingTrackIds: {
+        for (final outcome in outcomes)
+          if (outcome.existed &&
+              !outcome.duplicateInBatch &&
+              outcome.track != null &&
+              !newlyCreatedIds.contains(outcome.track!.id))
+            outcome.track!.id,
+      },
     );
   }
 
@@ -171,16 +181,52 @@ class AddTrackUseCase {
   /// the database queue and memory, so at most [_maxParallelAdds] run at once.
   static const _maxParallelAdds = 6;
 
+  static final Map<String, Future<void>> _activeIdentityLocks =
+      <String, Future<void>>{};
+
+  static Future<T> _withSerializedKey<T>(
+    String key,
+    Future<T> Function() action,
+  ) {
+    final previous = _activeIdentityLocks[key];
+    final completer = Completer<void>();
+    final current = previous == null
+        ? completer.future
+        : previous.whenComplete(() => completer.future);
+    _activeIdentityLocks[key] = current;
+
+    return Future<T>(() async {
+      if (previous != null) {
+        await previous.catchError((Object _) {});
+      }
+      try {
+        return await action();
+      } finally {
+        if (!completer.isCompleted) completer.complete();
+        if (identical(_activeIdentityLocks[key], current)) {
+          _activeIdentityLocks.remove(key);
+        }
+      }
+    });
+  }
+
   Future<List<_AddTrackOutcome>> _addAll(
     TrackSource source,
     List<TrackPreview> previews,
   ) async {
     final outcomes = List<_AddTrackOutcome?>.filled(previews.length, null);
+    final batchByIdentity = <String, Track>{};
+    final batchById = <String, Track>{};
     var next = 0;
     Future<void> lane() async {
       while (next < previews.length) {
         final index = next++;
-        outcomes[index] = await _addPreview(source, previews[index]);
+        outcomes[index] = await _addPreview(
+          source,
+          previews[index],
+          batchByIdentity: batchByIdentity,
+          batchById: batchById,
+        );
       }
     }
 
@@ -190,72 +236,139 @@ class AddTrackUseCase {
     return outcomes.cast<_AddTrackOutcome>();
   }
 
+  Future<Track?> _findExistingByContentIdentity(String contentIdentity) async {
+    final lookup = duplicateLookup;
+    if (lookup != null) {
+      final found = await lookup.findByContentIdentity(contentIdentity);
+      if (found != null) return found;
+    }
+    final allTracks = await trackRepository.getTracks();
+    for (final track in allTracks) {
+      if (track.contentIdentity == contentIdentity) return track;
+    }
+    return null;
+  }
+
   Future<_AddTrackOutcome> _addPreview(
     TrackSource source,
-    TrackPreview preview,
-  ) async {
+    TrackPreview preview, {
+    required Map<String, Track> batchByIdentity,
+    required Map<String, Track> batchById,
+  }) async {
     try {
       final contentIdentity = await contentIdentityService.createFor(preview);
-      var existingTrack = await trackRepository.getTrackById(preview.id);
-      if (existingTrack != null &&
-          preview.source == SourceType.localFile &&
-          existingTrack.source.originalUrl != preview.originalUrl &&
-          (contentIdentity == null ||
-              existingTrack.contentIdentity != contentIdentity)) {
-        // Local ids are a 32-bit path hash: another file with the same id is a
-        // collision, not this track. Give this file an id of its own.
-        preview = preview.copyWith(
-          id: '${preview.id}-${_identitySuffix(contentIdentity, preview)}',
-        );
-        existingTrack = await trackRepository.getTrackById(preview.id);
-      }
-      if (existingTrack == null && contentIdentity != null) {
-        // Same audio under a different id (a moved file, or a Spotify match of
-        // a YouTube video already imported): reuse the library entry instead
-        // of creating a second track pointing at the same audio.
-        final sameAudio = await duplicateLookup?.findByContentIdentity(
-          contentIdentity,
-        );
-        if (sameAudio != null)
-          return _AddTrackOutcome.success(sameAudio, existed: true);
-      }
-      if (existingTrack?.filePath != null) {
-        if (existingTrack!.contentIdentity == null && contentIdentity != null) {
-          final withIdentity = existingTrack.copyWith(
-            contentIdentity: contentIdentity,
-          );
-          final persisted = preview.source == SourceType.localFile
-              ? await ingestionRepository.ingestLocal(
-                  withIdentity,
-                  filePath: existingTrack.filePath!,
-                )
-              : await ingestionRepository.ingestRemote(withIdentity);
-          await _queueAnalysisIfAvailable(persisted);
-          return _AddTrackOutcome.success(persisted, existed: true);
+      final lockKey = contentIdentity != null && contentIdentity.isNotEmpty
+          ? 'identity:$contentIdentity'
+          : 'id:${preview.source.name}:${preview.id}';
+
+      return await _withSerializedKey(lockKey, () async {
+        if (contentIdentity != null) {
+          final seenInBatch = batchByIdentity[contentIdentity];
+          if (seenInBatch != null) {
+            return _AddTrackOutcome.success(
+              seenInBatch,
+              existed: true,
+              duplicateInBatch: true,
+            );
+          }
         }
-        await _queueAnalysisIfAvailable(existingTrack);
-        return _AddTrackOutcome.success(existingTrack, existed: true);
-      }
 
-      final track = existingTrack == null
-          ? preview.toTrack(null, contentIdentity: contentIdentity)
-          : existingTrack.contentIdentity == null
-          ? existingTrack.copyWith(contentIdentity: contentIdentity)
-          : existingTrack;
-
-      if (preview.source == SourceType.localFile) {
-        final path = await source.download(preview);
-        final persisted = await ingestionRepository.ingestLocal(
-          track,
-          filePath: path,
+        var candidatePreview = preview;
+        var existingTrack = await trackRepository.getTrackById(
+          candidatePreview.id,
         );
-        await _queueAnalysisIfAvailable(persisted);
-        return _AddTrackOutcome.success(persisted);
-      }
+        if (existingTrack != null &&
+            candidatePreview.source == SourceType.localFile &&
+            existingTrack.source.originalUrl != candidatePreview.originalUrl &&
+            (contentIdentity == null ||
+                existingTrack.contentIdentity != contentIdentity)) {
+          // Local ids are a 32-bit path hash: another file with the same id is a
+          // collision, not this track. Give this file an id of its own.
+          candidatePreview = candidatePreview.copyWith(
+            id: '${candidatePreview.id}-${_identitySuffix(contentIdentity, candidatePreview)}',
+          );
+          existingTrack = await trackRepository.getTrackById(
+            candidatePreview.id,
+          );
+        }
 
-      // ingestRemote also queues the download in the same transaction.
-      final persisted = await ingestionRepository.ingestRemote(track);
-      return _AddTrackOutcome.success(persisted);
+        final seenById = batchById[candidatePreview.id];
+        if (seenById != null &&
+            (contentIdentity == null ||
+                seenById.contentIdentity == contentIdentity)) {
+          return _AddTrackOutcome.success(
+            seenById,
+            existed: true,
+            duplicateInBatch: true,
+          );
+        }
+
+        if (existingTrack == null && contentIdentity != null) {
+          // Same audio under a different id (a moved file, or a Spotify match of
+          // a YouTube video already imported): reuse the library entry instead
+          // of creating a second track pointing at the same audio.
+          final sameAudio = await _findExistingByContentIdentity(
+            contentIdentity,
+          );
+          if (sameAudio != null) {
+            batchByIdentity[contentIdentity] = sameAudio;
+            batchById[sameAudio.id] = sameAudio;
+            return _AddTrackOutcome.success(sameAudio, existed: true);
+          }
+        }
+        if (existingTrack?.filePath != null) {
+          if (existingTrack!.contentIdentity == null &&
+              contentIdentity != null) {
+            final withIdentity = existingTrack.copyWith(
+              contentIdentity: contentIdentity,
+            );
+            final persisted = candidatePreview.source == SourceType.localFile
+                ? await ingestionRepository.ingestLocal(
+                    withIdentity,
+                    filePath: existingTrack.filePath!,
+                  )
+                : await ingestionRepository.ingestRemote(withIdentity);
+            batchByIdentity[contentIdentity] = persisted;
+            batchById[persisted.id] = persisted;
+            await _queueAnalysisIfAvailable(persisted);
+            return _AddTrackOutcome.success(persisted, existed: true);
+          }
+          if (contentIdentity != null) {
+            batchByIdentity[contentIdentity] = existingTrack;
+          }
+          batchById[existingTrack.id] = existingTrack;
+          await _queueAnalysisIfAvailable(existingTrack);
+          return _AddTrackOutcome.success(existingTrack, existed: true);
+        }
+
+        final track = existingTrack == null
+            ? candidatePreview.toTrack(null, contentIdentity: contentIdentity)
+            : existingTrack.contentIdentity == null
+            ? existingTrack.copyWith(contentIdentity: contentIdentity)
+            : existingTrack;
+
+        if (candidatePreview.source == SourceType.localFile) {
+          final path = await source.download(candidatePreview);
+          final persisted = await ingestionRepository.ingestLocal(
+            track,
+            filePath: path,
+          );
+          if (contentIdentity != null) {
+            batchByIdentity[contentIdentity] = persisted;
+          }
+          batchById[persisted.id] = persisted;
+          await _queueAnalysisIfAvailable(persisted);
+          return _AddTrackOutcome.success(persisted);
+        }
+
+        // ingestRemote also queues the download in the same transaction.
+        final persisted = await ingestionRepository.ingestRemote(track);
+        if (contentIdentity != null) {
+          batchByIdentity[contentIdentity] = persisted;
+        }
+        batchById[persisted.id] = persisted;
+        return _AddTrackOutcome.success(persisted);
+      });
     } catch (error, stackTrace) {
       await AppLogger.log(
         '[AddTrackUseCase] Error adding track ${preview.id}: $error, stackTrace: $stackTrace',
@@ -291,16 +404,29 @@ String _identitySuffix(String? contentIdentity, TrackPreview preview) {
 }
 
 class _AddTrackOutcome {
-  const _AddTrackOutcome._({this.track, this.failure, this.existed = false});
+  const _AddTrackOutcome._({
+    this.track,
+    this.failure,
+    this.existed = false,
+    this.duplicateInBatch = false,
+  });
 
-  factory _AddTrackOutcome.success(Track track, {bool existed = false}) =>
-      _AddTrackOutcome._(track: track, existed: existed);
+  factory _AddTrackOutcome.success(
+    Track track, {
+    bool existed = false,
+    bool duplicateInBatch = false,
+  }) => _AddTrackOutcome._(
+    track: track,
+    existed: existed,
+    duplicateInBatch: duplicateInBatch,
+  );
   factory _AddTrackOutcome.failed(AddTrackItemFailure failure) =>
       _AddTrackOutcome._(failure: failure);
 
   final Track? track;
   final AddTrackItemFailure? failure;
   final bool existed;
+  final bool duplicateInBatch;
 }
 
 String _sourceCategory(SourceType source) => switch (source) {

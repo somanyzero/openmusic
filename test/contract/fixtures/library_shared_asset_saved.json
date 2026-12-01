@@ -1,0 +1,13 @@
+{
+  "added_at": "<timestamp>",
+  "album_title": null,
+  "artist_name": "a",
+  "artwork_url": null,
+  "duration_ms": null,
+  "favorite": false,
+  "id": "<uuid-1>",
+  "provider": "fixture",
+  "provider_track_id": "fx-near",
+  "title": "t",
+  "updated_at": "<timestamp>"
+}

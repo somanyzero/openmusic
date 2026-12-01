@@ -105,6 +105,47 @@ class CloudUploadStore {
     return row == null ? null : _map(row);
   }
 
+  /// Returns an already-succeeded upload record for [sourceTrackId] when its
+  /// target cloud track still exists locally, preventing concurrent migration
+  /// passes from uploading the same local track a second time.
+  Future<CloudUploadRecord?> succeededForSourceTrack(
+    String sourceTrackId,
+  ) async {
+    final rows =
+        await (db.select(db.cloudUploadTable)
+              ..where(
+                (t) =>
+                    t.sourceTrackId.equals(sourceTrackId) &
+                    t.status.equals(CloudUploadStatus.succeeded.name),
+              )
+              ..orderBy([(t) => OrderingTerm.desc(t.updatedAt)]))
+            .get();
+    for (final row in rows) {
+      final cloudExists =
+          await (db.selectOnly(db.trackTable)
+                ..addColumns([db.trackTable.id])
+                ..where(db.trackTable.id.equals(row.trackId)))
+              .getSingleOrNull();
+      if (cloudExists != null) return _map(row);
+    }
+    return null;
+  }
+
+  /// Updates [id] with the canonical [cloudTrackId] returned by the server
+  /// (when preflight/shared-audio dedup returns an existing Track ID) and marks
+  /// the upload succeeded.
+  Future<void> markSucceeded(String id, {String? cloudTrackId}) => _update(
+    id,
+    CloudUploadTableCompanion(
+      trackId: cloudTrackId == null
+          ? const Value.absent()
+          : Value(cloudTrackId),
+      status: Value(CloudUploadStatus.succeeded.name),
+      errorCode: const Value(null),
+      errorMessage: const Value(null),
+    ),
+  );
+
   /// Unfinished uploads to resume after a restart. Permanently failed ones
   /// wait for an explicit user retry.
   Future<List<CloudUploadRecord>> pending() async => [
@@ -113,15 +154,6 @@ class CloudUploadStore {
     )..where((t) => t.status.equals(CloudUploadStatus.pending.name))).get())
       _map(row),
   ];
-
-  Future<void> markSucceeded(String id) => _update(
-    id,
-    CloudUploadTableCompanion(
-      status: Value(CloudUploadStatus.succeeded.name),
-      errorCode: const Value(null),
-      errorMessage: const Value(null),
-    ),
-  );
 
   /// [retryable] failures stay `pending` so they resume with the same key.
   Future<void> markFailed(

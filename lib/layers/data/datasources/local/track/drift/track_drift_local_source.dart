@@ -37,7 +37,11 @@ class TrackDriftLocalSource implements TrackLocalDataSource {
               (track) => OrderingTerm.asc(track.id),
             ]))
             .get();
-    return _mapRows(rows);
+    if (rows.isEmpty) return const [];
+    final artists = await _loadAllArtists();
+    return rows
+        .map((row) => _mapToTrackDto(row, artists[row.id] ?? const []))
+        .toList();
   }
 
   @override
@@ -111,17 +115,31 @@ class TrackDriftLocalSource implements TrackLocalDataSource {
   }
 
   @override
-  Stream<void> watchChanges() => database
-      .customSelect(
-        'SELECT 1 AS change_signal',
-        readsFrom: {
-          database.trackTable,
-          database.trackArtistTable,
-          database.artistTable,
-        },
-      )
-      .watch()
-      .map((_) {});
+  Future<void> setTrackLikeLevel(String trackId, int likeLevel) async {
+    await (database.update(database.trackTable)
+          ..where((table) => table.id.equals(trackId)))
+        .write(TrackTableCompanion(likeLevel: Value(likeLevel)));
+  }
+
+  @override
+  Stream<void> watchChanges() => Stream.multi((controller) {
+    controller.add(null);
+    final sub = database
+        .tableUpdates(
+          TableUpdateQuery.onAllTables([
+            database.trackTable,
+            database.trackArtistTable,
+            database.artistTable,
+            database.cloudLibraryItemTable,
+          ]),
+        )
+        .listen(
+          (_) => controller.add(null),
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+    controller.onCancel = sub.cancel;
+  }, isBroadcast: true);
 
   Future<List<TrackDto>> _mapRows(Iterable<TrackTableData> rows) async {
     final list = rows.toList();
@@ -129,6 +147,31 @@ class TrackDriftLocalSource implements TrackLocalDataSource {
     return list
         .map((row) => _mapToTrackDto(row, artists[row.id] ?? const []))
         .toList();
+  }
+
+  Future<Map<String, List<({String id, String name})>>> _loadAllArtists() async {
+    final statement =
+        database.select(database.trackArtistTable).join([
+          innerJoin(
+            database.artistTable,
+            database.artistTable.id.equalsExp(
+              database.trackArtistTable.artistId,
+            ),
+          ),
+        ])..orderBy([
+          OrderingTerm.asc(database.trackArtistTable.trackId),
+          OrderingTerm.asc(database.trackArtistTable.position),
+        ]);
+    final result = <String, List<({String id, String name})>>{};
+    for (final row in await statement.get()) {
+      final relation = row.readTable(database.trackArtistTable);
+      final artist = row.readTable(database.artistTable);
+      result.putIfAbsent(relation.trackId, () => []).add((
+        id: artist.id,
+        name: artist.name,
+      ));
+    }
+    return result;
   }
 
   Future<Map<String, List<({String id, String name})>>> _loadArtists(
@@ -208,6 +251,7 @@ class TrackDriftLocalSource implements TrackLocalDataSource {
       imageUrl: Value(track.imageUrl),
       trackDescriptorJson: Value(track.trackDescriptorJson),
       audioRevision: Value(track.audioRevision),
+      likeLevel: Value(track.likeLevel),
     );
   }
 
@@ -235,6 +279,7 @@ class TrackDriftLocalSource implements TrackLocalDataSource {
       mediaSourceType: data.mediaSourceType,
       mediaSourceId: data.mediaSourceId,
       mediaSourceUrl: data.mediaSourceUri,
+      likeLevel: data.likeLevel,
     );
   }
 }

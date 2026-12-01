@@ -1,0 +1,24 @@
+{
+  "asset_id": "<uuid-9>",
+  "claim": {
+    "catalog_track_id": null,
+    "provider": "fixture",
+    "provider_track_id": "fx-0001"
+  },
+  "created_at": "<timestamp>",
+  "expires_at": "<timestamp>",
+  "hints": {
+    "artist": null,
+    "duration_ms": null,
+    "title": null
+  },
+  "id": "<uuid-8>",
+  "publication_status": "verified_shared_ready",
+  "purpose": "shared_candidate",
+  "reject_code": null,
+  "retry_after_seconds": null,
+  "size_bytes": 7,
+  "source_sha256": "5c31054a0ae4fbdb7a0d7f471a10e08a45932d662f23852e6722f91b14f28ced",
+  "state": "finalized",
+  "updated_at": "<timestamp>"
+}

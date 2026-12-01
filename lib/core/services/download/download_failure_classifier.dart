@@ -1,11 +1,30 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/layers/domain/entities/download_track_task.dart';
+import 'package:owlsonic/layers/domain/entities/operation_cancellation.dart';
 
 class DownloadFailureClassifier {
   const DownloadFailureClassifier._();
+
+  static const retryableCodes = {
+    DownloadFailureCodes.botCheck,
+    DownloadFailureCodes.network,
+    DownloadFailureCodes.rateLimited,
+  };
+
+  static bool isRetryableCode(String code) => retryableCodes.contains(code);
+
+  static bool isRetryable(Object error) {
+    if (error is OperationCancelledException) return false;
+    if (error is DioException && error.type == DioExceptionType.cancel) {
+      return false;
+    }
+    if (error is DownloadFailureInfo) return isRetryableCode(error.code);
+    return isRetryableCode(_codeFor(error));
+  }
 
   static DownloadFailureInfo classify(
     Object error,
@@ -37,9 +56,32 @@ class DownloadFailureClassifier {
   }
 
   static String _codeFor(Object error) {
+    if (error is OperationCancelledException) {
+      return DownloadFailureCodes.unknown;
+    }
+    if (error is TimeoutException ||
+        error is SocketException ||
+        error is HttpException ||
+        error is TlsException) {
+      return DownloadFailureCodes.network;
+    }
+
     if (error is DioException) {
+      if (error.type == DioExceptionType.cancel) {
+        return DownloadFailureCodes.unknown;
+      }
+      if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.sendTimeout ||
+          error.type == DioExceptionType.receiveTimeout ||
+          error.type == DioExceptionType.connectionError ||
+          error.type == DioExceptionType.badCertificate) {
+        return DownloadFailureCodes.network;
+      }
       final statusCode = error.response?.statusCode;
       if (statusCode == 429) return DownloadFailureCodes.rateLimited;
+      if (statusCode == 408 || (statusCode != null && statusCode >= 500)) {
+        return DownloadFailureCodes.network;
+      }
       if (statusCode != null && statusCode >= 400 && statusCode < 500) {
         return DownloadFailureCodes.sourceUnavailable;
       }
@@ -49,7 +91,10 @@ class DownloadFailureClassifier {
       final code = error.osError?.errorCode;
       final message = error.message.toLowerCase();
       if (code == 2) return DownloadFailureCodes.fileNotFound;
-      if (code == 13 || message.contains('permission')) {
+      if (code == 1 ||
+          code == 5 ||
+          code == 13 ||
+          message.contains('permission')) {
         return DownloadFailureCodes.filePermission;
       }
       return DownloadFailureCodes.fileSystem;
@@ -67,6 +112,10 @@ class DownloadFailureClassifier {
       UnsupportedMediaFailure() => DownloadFailureCodes.unsupported,
       RemoteServiceFailure(:final statusCode) when statusCode == 429 =>
         DownloadFailureCodes.rateLimited,
+      RemoteServiceFailure(:final statusCode)
+          when statusCode == 408 || (statusCode != null && statusCode >= 500) =>
+        DownloadFailureCodes.network,
+      NotFoundFailure() ||
       RemoteServiceFailure() ||
       RemoteAccessFailure() ||
       EmptyResultFailure() ||
@@ -74,7 +123,6 @@ class DownloadFailureClassifier {
       YouTubeFailure() ||
       ParseFailure() => DownloadFailureCodes.sourceUnavailable,
       DbFailure() => DownloadFailureCodes.fileSystem,
-      NotFoundFailure() ||
       ConflictFailure() ||
       TrackNotReadyFailure() ||
       CloudUploadFailure() ||

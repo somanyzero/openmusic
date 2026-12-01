@@ -8,8 +8,6 @@ import '../../../layers/domain/entities/track_temporal_embedding.dart';
 import '../../../layers/domain/repositories/mood_map_repository.dart';
 import '../../../layers/domain/repositories/track_embedding_repository.dart';
 import '../../../layers/domain/repositories/track_temporal_embedding_repository.dart';
-import '../../../layers/domain/services/temporal_dtw_similarity.dart';
-import '../../../layers/domain/services/vector_similarity.dart';
 import '../music_analysis/music_analysis_model_registry.dart';
 import '../../../layers/domain/entities/track.dart';
 import 'audio_wave_support.dart';
@@ -92,6 +90,18 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
       available[track.id] = entry;
     }
 
+    if (available.isEmpty) {
+      return MoodWaveBatch(
+        candidates: const [],
+        session: session.withGeneratedTracks(
+          const [],
+          effectiveTarget: effectiveTarget,
+        ),
+        effectiveRadius: session.radius,
+        eligibleTrackCount: 0,
+      );
+    }
+
     final distances = {
       for (final entry in available.values)
         entry.track.id: moodDistance(
@@ -104,35 +114,12 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
     final eligibleTrackCount = distances.values
         .where((distance) => distance <= session.radius)
         .length;
-    final modeRadius =
-        session.radius *
-        (session.mode == MoodWaveMode.explore
-            ? _config.exploreRadiusMultiplier
-            : 1);
-    var effectiveRadius = modeRadius;
-    var poolIds = _inside(distances, effectiveRadius);
-    var expansion = 0.0;
-    while (poolIds.length < _config.batchSize &&
-        expansion < _config.maxRadiusExpansion) {
-      expansion = math.min(
-        _config.maxRadiusExpansion,
-        expansion + _config.radiusExpansionStep,
-      );
-      effectiveRadius = modeRadius + expansion;
-      poolIds = _inside(distances, effectiveRadius);
-    }
-
-    if (poolIds.isEmpty) {
-      return MoodWaveBatch(
-        candidates: const [],
-        session: session.withGeneratedTracks(
-          const [],
-          effectiveTarget: effectiveTarget,
-        ),
-        effectiveRadius: effectiveRadius,
-        eligibleTrackCount: eligibleTrackCount,
-      );
-    }
+    final sigma = adaptiveSigma(
+      available.values,
+      mode: session.mode,
+      config: _config,
+    );
+    final poolIds = available.keys.toList(growable: false);
 
     final models = await _loadModels();
     final globalModel = models?.find(MusicAnalysisRepresentation.audioGlobal);
@@ -154,39 +141,64 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
     final temporals = temporalModel == null
         ? const <String, TrackTemporalEmbedding>{}
         : await _loadTemporals(temporalModel, allowedAudioRevisions);
-    final profileGlobals = [
-      for (final id in profileIds)
+
+    final recentProfileIds = _recentProfileIds(session);
+    final recentWeight = 1.0 - _config.seedProfileWeightForMode(session.mode);
+    final seedGlobals = [
+      if (seedId != null && globals[seedId] != null) globals[seedId]!.vector,
+    ];
+    final recentGlobals = [
+      for (final id in recentProfileIds)
         if (globals[id] case final embedding?) embedding.vector,
     ];
-    final globalProfile = normalizedMean(profileGlobals);
-    final profileTemporals = [
-      for (final id in profileIds)
+    final globalProfile = AudioWaveScoring.blendedCentroid(
+      seedVectors: seedGlobals,
+      recentVectors: recentGlobals,
+      recentWeight: recentWeight,
+    );
+    final seedTemporals = [
+      if (seedId != null && temporals[seedId] != null)
+        temporals[seedId]!.segments,
+    ];
+    final recentTemporals = [
+      for (final id in recentProfileIds)
         if (temporals[id] case final embedding?) embedding.segments,
     ];
+
+    final rawCosines = <String, double>{};
+    if (globalProfile != null) {
+      final rankedGlobals = AudioWaveScoring.rankGlobalCandidates(
+        globalProfile,
+        [
+          for (final id in poolIds)
+            if (globals[id] case final embedding?)
+              (id: id, vector: embedding.vector),
+        ],
+      );
+      for (final item in rankedGlobals) {
+        rawCosines[item.id] = item.cosine;
+      }
+    }
+    final contrastCosines = normalizeCosinePool(rawCosines);
 
     final candidates = <MoodWaveCandidate>[];
     for (final id in poolIds) {
       final entry = available[id]!;
       final distance = distances[id]!;
-      final candidateGlobal = globals[id];
-      final globalCosine = globalProfile == null || candidateGlobal == null
-          ? null
-          : VectorSimilarity.cosine(globalProfile, candidateGlobal.vector);
-      final globalSimilarity = globalCosine == null
-          ? null
-          : normalizeCosine(globalCosine);
+      final globalCosine = rawCosines[id];
+      final globalSimilarity = contrastCosines[id];
       final candidateTemporal = temporals[id];
       final temporalSimilarity =
-          profileTemporals.isEmpty || candidateTemporal == null
+          (seedTemporals.isEmpty && recentTemporals.isEmpty) ||
+              candidateTemporal == null
           ? null
-          : _meanTemporalSimilarity(
-              profileTemporals,
-              candidateTemporal.segments,
+          : AudioWaveScoring.blendedTemporal(
+              seedProfiles: seedTemporals,
+              recentProfiles: recentTemporals,
+              candidate: candidateTemporal.segments,
+              recentWeight: recentWeight,
             );
-      final moodProximity = normalizeMoodProximity(
-        distance,
-        normalizationDistance: _config.moodNormalizationDistance,
-      );
+      final moodProximity = gaussianMoodProximity(distance, sigma: sigma);
       final score = weightedScore(
         moodProximity: moodProximity,
         globalSimilarity: globalSimilarity,
@@ -204,23 +216,33 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
           globalCosineSimilarity: globalCosine,
           globalSimilarity: globalSimilarity,
           temporalSimilarity: temporalSimilarity,
-          finalScore: score.score,
+          finalScore: AudioWaveScoring.applyLikeBoost(
+            score.score,
+            entry.track.likeLevel,
+          ),
           availableWeight: score.availableWeight,
           withinRequestedRadius: distance <= session.radius,
         ),
       );
     }
     candidates.sort((left, right) {
-      final leftTier = _radiusTier(left.distance, session.radius, modeRadius);
-      final rightTier = _radiusTier(right.distance, session.radius, modeRadius);
-      if (leftTier != rightTier) return leftTier.compareTo(rightTier);
       final scoreOrder = right.finalScore.compareTo(left.finalScore);
       if (scoreOrder != 0) return scoreOrder;
       final distanceOrder = left.distance.compareTo(right.distance);
       if (distanceOrder != 0) return distanceOrder;
       return left.track.id.compareTo(right.track.id);
     });
-    final selected = candidates.take(_config.batchSize).toList(growable: false);
+    final selected = AudioWaveScoring.diversifyByArtist(
+      candidates,
+      limit: _config.batchSize,
+      primaryArtistId: (candidate) => primaryWaveArtistId(candidate.track),
+    );
+    final effectiveRadius = selected.isEmpty
+        ? session.radius
+        : selected.fold<double>(
+            session.radius,
+            (maxRadius, item) => math.max(maxRadius, item.distance),
+          );
     return MoodWaveBatch(
       candidates: selected,
       session: session.withGeneratedTracks(
@@ -252,6 +274,69 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
       throw ArgumentError.value(normalizationDistance, 'normalizationDistance');
     }
     return (1 - distance / normalizationDistance).clamp(0, 1).toDouble();
+  }
+
+  /// Smooth Gaussian proximity around the chosen mood point in `[0, 1]`.
+  static double gaussianMoodProximity(
+    double distance, {
+    required double sigma,
+  }) {
+    if (!distance.isFinite || !sigma.isFinite || sigma <= 0) return 0;
+    return math.exp(-(distance * distance) / (2 * sigma * sigma)).clamp(0.0, 1.0);
+  }
+
+  /// Adapts Gaussian width [sigma] to the real valence/arousal spread of the
+  /// library so compressed emotion clouds still separate tracks cleanly.
+  static double adaptiveSigma(
+    Iterable<MoodMapTrack> tracks, {
+    required MoodWaveMode mode,
+    required MoodWaveConfig config,
+  }) {
+    final list = tracks is List<MoodMapTrack> ? tracks : tracks.toList();
+    if (list.length < 8) return config.baseSigmaForMode(mode);
+    var meanV = 0.0;
+    var meanA = 0.0;
+    for (final entry in list) {
+      meanV += entry.valence;
+      meanA += entry.arousal;
+    }
+    meanV /= list.length;
+    meanA /= list.length;
+    var sumSq = 0.0;
+    for (final entry in list) {
+      final dv = entry.valence - meanV;
+      final da = entry.arousal - meanA;
+      sumSq += dv * dv + da * da;
+    }
+    final spread = math.sqrt(sumSq / list.length).clamp(0.12, 0.60);
+    final factor = switch (mode) {
+      MoodWaveMode.stay => 0.55,
+      MoodWaveMode.lift => 0.80,
+      MoodWaveMode.calm => 0.80,
+      MoodWaveMode.explore => 1.25,
+    };
+    return (spread * factor).clamp(0.08, 0.65);
+  }
+
+  /// Maps raw CLAP cosines to `[0, 1]` using pool-relative contrast when
+  /// enough candidates exist so CLAP anisotropy does not flatten differences.
+  static Map<String, double> normalizeCosinePool(Map<String, double> cosines) {
+    if (cosines.isEmpty) return const {};
+    if (cosines.length < 4) {
+      return {
+        for (final entry in cosines.entries)
+          entry.key: normalizeCosine(entry.value),
+      };
+    }
+    final sorted = cosines.values.toList()..sort();
+    final lowIndex = (sorted.length * 0.10).floor().clamp(0, sorted.length - 1);
+    final low = sorted[lowIndex];
+    final high = sorted.last;
+    final span = math.max(0.05, high - low);
+    return {
+      for (final entry in cosines.entries)
+        entry.key: ((entry.value - low) / span).clamp(0.0, 1.0).toDouble(),
+    };
   }
 
   static double normalizeCosine(double cosine) {
@@ -340,13 +425,17 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
     return [for (final value in mean) value / norm];
   }
 
-  List<String> _profileIds(MoodWaveSession session) {
+  List<String> _recentProfileIds(MoodWaveSession session) {
     final recent = session.profileTrackIds;
-    if (recent.isNotEmpty) {
-      return recent.length <= _config.recentContextSize
-          ? recent
-          : recent.sublist(recent.length - _config.recentContextSize);
-    }
+    if (recent.isEmpty) return const [];
+    return recent.length <= _config.recentContextSize
+        ? recent
+        : recent.sublist(recent.length - _config.recentContextSize);
+  }
+
+  List<String> _profileIds(MoodWaveSession session) {
+    final recent = _recentProfileIds(session);
+    if (recent.isNotEmpty) return recent;
     return session.seedTrackId == null ? const [] : [session.seedTrackId!];
   }
 
@@ -382,21 +471,6 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
       valence <= 1 &&
       arousal >= -1 &&
       arousal <= 1;
-
-  static List<String> _inside(Map<String, double> distances, double radius) => [
-    for (final entry in distances.entries)
-      if (entry.value <= radius) entry.key,
-  ];
-
-  static int _radiusTier(
-    double distance,
-    double requestedRadius,
-    double modeRadius,
-  ) {
-    if (distance <= requestedRadius) return 0;
-    if (distance <= modeRadius) return 1;
-    return 2;
-  }
 
   Future<MusicAnalysisModels?> _loadModels() async {
     try {
@@ -451,23 +525,6 @@ class MoodWaveEngine implements WaveRecommendationStrategy {
       };
     } on Object {
       return const {};
-    }
-  }
-
-  static double? _meanTemporalSimilarity(
-    List<List<TemporalAnalysisSegment>> profiles,
-    List<TemporalAnalysisSegment> candidate,
-  ) {
-    try {
-      const dtw = TemporalDtwSimilarity();
-      return profiles.fold<double>(
-            0,
-            (sum, profile) =>
-                sum + dtw.compare(profile, candidate).rankingScore,
-          ) /
-          profiles.length;
-    } on ArgumentError {
-      return null;
     }
   }
 }

@@ -622,7 +622,8 @@ class _Playlists extends Fake implements CloudPlaylistSync {
   }
 
   @override
-  Future<void> addUploadedTracks() async => addedUploaded++;
+  Future<void> addUploadedTracks({bool Function()? current}) async =>
+      addedUploaded++;
 }
 
 /// Local playlist storage that records what it was asked to create.

@@ -1,18 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 
-/// Wraps a list item with a staggered fade + rise entrance animation.
-///
-/// Usage inside a list builder:
-/// ```dart
-/// itemBuilder: (context, index) => StaggerItem(
-///   index: index,
-///   child: TrackItem(track: tracks[index]),
-/// ),
-/// ```
-///
-/// Visible items above [maxStaggered] skip the delay so fast scrolling
-/// never feels sluggish.
+/// Wraps a list item with a staggered fade + rise entrance animation on mobile.
+/// On desktop platforms items appear monolithically with the tab transition.
 class StaggerItem extends StatefulWidget {
   const StaggerItem({
     super.key,
@@ -33,45 +24,52 @@ class StaggerItem extends StatefulWidget {
 
 class _StaggerItemState extends State<StaggerItem>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _opacity;
-  late final Animation<Offset> _slide;
+  AnimationController? _controller;
+  Animation<double>? _opacity;
+  Animation<Offset>? _slide;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(vsync: this, duration: AppAnim.normal);
-
-    _opacity = CurvedAnimation(parent: _controller, curve: AppAnim.enter);
+    if (AppLayout.isDesktopPlatform) return;
+    final controller = AnimationController(
+      vsync: this,
+      duration: AppAnim.normal,
+    );
+    _controller = controller;
+    _opacity = CurvedAnimation(parent: controller, curve: AppAnim.enter);
     _slide = Tween<Offset>(
       begin: const Offset(0, 0.06),
       end: Offset.zero,
-    ).animate(CurvedAnimation(parent: _controller, curve: AppAnim.enter));
+    ).animate(CurvedAnimation(parent: controller, curve: AppAnim.enter));
 
     final delay = widget.index < widget.maxStaggered
         ? Duration(milliseconds: widget.index * 35)
         : Duration.zero;
 
     if (delay == Duration.zero) {
-      _controller.forward();
+      controller.forward();
     } else {
       Future.delayed(delay, () {
-        if (mounted) _controller.forward();
+        if (mounted) controller.forward();
       });
     }
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final opacity = _opacity;
+    final slide = _slide;
+    if (opacity == null || slide == null) return widget.child;
     return FadeTransition(
-      opacity: _opacity,
-      child: SlideTransition(position: _slide, child: widget.child),
+      opacity: opacity,
+      child: SlideTransition(position: slide, child: widget.child),
     );
   }
 }

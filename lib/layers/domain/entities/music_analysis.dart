@@ -1,4 +1,13 @@
+import 'dart:typed_data';
+
 import 'package:equatable/equatable.dart';
+
+List<double> _compactAnalysisVector(List<double> vector) {
+  if (vector is Float32List) {
+    return Float32List.fromList(vector).asUnmodifiableView();
+  }
+  return Float64List.fromList(vector).asUnmodifiableView();
+}
 
 enum MusicAnalysisRepresentation {
   audioGlobal('audio.global'),
@@ -88,7 +97,7 @@ class GlobalAnalysisRepresentation extends Equatable {
   GlobalAnalysisRepresentation({
     required this.metadata,
     required List<double> vector,
-  }) : vector = List.unmodifiable(vector) {
+  }) : vector = _compactAnalysisVector(vector) {
     if (vector.length != metadata.dimension ||
         vector.isEmpty ||
         vector.any((value) => !value.isFinite)) {
@@ -110,7 +119,7 @@ class TemporalAnalysisSegment extends Equatable {
     required this.endMs,
     required this.dimensions,
     required List<double> vector,
-  }) : vector = List.unmodifiable(vector) {
+  }) : vector = _compactAnalysisVector(vector) {
     if (index < 0 || startMs < 0 || endMs <= startMs) {
       throw ArgumentError('Invalid temporal segment bounds');
     }

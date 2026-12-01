@@ -9,6 +9,7 @@ import 'package:ffmpeg_kit_flutter_new_audio/media_information.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/return_code.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
+import 'package:owlsonic/core/native/owlsonic_native_bridge.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
 import 'package:owlsonic/layers/domain/entities/operation_cancellation.dart';
 import 'package:owlsonic/layers/domain/entities/resolved_track_input.dart';
@@ -47,6 +48,18 @@ class LocalFileTrackSource
   }
 
   Future<TrackPreview> fetchPreview(String filePath) async {
+    final sourceFile = File(filePath);
+    if (!await sourceFile.exists()) {
+      throw const FileNotFoundFailure();
+    }
+    final stat = await sourceFile.stat();
+    if (stat.type != FileSystemEntityType.file) {
+      throw const FileNotFoundFailure();
+    }
+    if (stat.size <= 0) {
+      throw UnsupportedMediaFailure('$filePath: file is empty');
+    }
+
     final fileName = _basenameWithoutExtension(filePath);
     // Untagged files are often named "Artist - Title"; tags still win.
     final parts = fileName.split(' - ');
@@ -253,6 +266,14 @@ class LocalFileTrackSource
 
       if (await File(outPath).exists()) return outPath;
 
+      if (OwlsonicNativeBridge.instance.isAvailable) {
+        final rustOk = await OwlsonicNativeBridge.instance
+            .extractEmbeddedArtwork(audioPath: audioPath, outputPath: outPath);
+        if (rustOk && await File(outPath).exists()) {
+          return outPath;
+        }
+      }
+
       final session = await FFmpegKit.executeWithArguments([
         '-i',
         audioPath,
@@ -329,11 +350,28 @@ class LocalFileTrackSource
     OperationCancellation? cancellation,
   }) async {
     cancellation?.throwIfCancelled();
+    final rawSourcePath = preview.originalUrl.trim().isNotEmpty
+        ? preview.originalUrl.trim()
+        : preview.urlFile.trim();
+    if (rawSourcePath.isEmpty) {
+      throw const FileNotFoundFailure();
+    }
+    final source = File(rawSourcePath);
+    if (!await source.exists()) {
+      throw const FileNotFoundFailure();
+    }
+    final sourceStat = await source.stat();
+    if (sourceStat.type != FileSystemEntityType.file) {
+      throw const FileNotFoundFailure();
+    }
+    final sourceLength = sourceStat.size;
+    if (sourceLength <= 0) {
+      throw UnsupportedMediaFailure('$rawSourcePath: file is empty');
+    }
+
     final dir = await getApplicationDocumentsDirectory();
-    final ext = _extensionWithDot(preview.originalUrl);
-    final id = _generateId(preview.originalUrl);
-    final source = File(preview.originalUrl);
-    final sourceLength = await source.length();
+    final ext = _extensionWithDot(rawSourcePath);
+    final id = _generateId(rawSourcePath);
     var relativePath = '$id$ext';
     var destPath = p.join(dir.path, relativePath);
 
@@ -351,7 +389,11 @@ class LocalFileTrackSource
     try {
       await source.copy(partial.path);
       cancellation?.throwIfCancelled();
-      await partial.rename(destPath);
+      final destFile = await partial.rename(destPath);
+      if (!await destFile.exists() || await destFile.length() <= 0) {
+        if (await destFile.exists()) await destFile.delete();
+        throw UnsupportedMediaFailure('$rawSourcePath: copied file is empty');
+      }
     } catch (_) {
       if (await partial.exists()) await partial.delete();
       rethrow;

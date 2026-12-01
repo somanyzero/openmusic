@@ -21,18 +21,43 @@ String scrubDiagnostics(String input) {
     RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+'),
     '<email>',
   );
-  // Absolute POSIX paths (not URL paths) and Windows paths; the extension is
-  // kept because it helps diagnose codec problems.
+  // Absolute POSIX paths (not URL paths) and Windows paths, including paths
+  // with spaces in user, folder, artist, or song names; the extension is kept
+  // because it helps diagnose codec problems.
   String path(Match m) {
     final value = m[0]!;
     final dot = value.lastIndexOf('.');
     final slash = value.lastIndexOf(RegExp(r'[/\\]'));
-    final ext = dot > slash && value.length - dot <= 6
+    final ext = dot > slash && value.length - dot <= 8
         ? value.substring(dot)
         : '';
     return '<path>$ext';
   }
 
+  text = text.replaceAllMapped(
+    RegExp(
+      r'''(?<![\w:/.])/(?:Users|home|var|private|data|storage|mnt|sdcard|Volumes|tmp)/(?:(?!\s+[A-Za-z]:\\|\s+https?://)[^\r\n"'<>|]|(?<=\w)'(?=\w))+?\.(?:[A-Za-z][A-Za-z0-9]{1,6}|3gp|7z)(?=$|[\s'"<>),;:\]])''',
+    ),
+    path,
+  );
+  text = text.replaceAllMapped(
+    RegExp(
+      r'''(?<![A-Za-z0-9])[A-Za-z]:\\(?:(?!\s+[A-Za-z]:\\|\s+https?://)[^\r\n"'<>|]|(?<=\w)'(?=\w))+?\.(?:[A-Za-z][A-Za-z0-9]{1,6}|3gp|7z)(?=$|[\s'"<>),;:\]])''',
+    ),
+    path,
+  );
+  text = text.replaceAllMapped(
+    RegExp(
+      r'''(?<![\w:/.])/(?:Users|home|var|private|data|storage|mnt|sdcard|Volumes|tmp)/(?:(?:(?!\s+[A-Za-z]:\\|\s+https?://|\s+\w+=|:\s)[^\r\n"'<>|,;)\]]|(?<=\w)'(?=\w))*[^\s\r\n"'<>|,;)\]])''',
+    ),
+    path,
+  );
+  text = text.replaceAllMapped(
+    RegExp(
+      r'''(?<![A-Za-z0-9])[A-Za-z]:\\(?:(?:(?!\s+[A-Za-z]:\\|\s+https?://|\s+\w+=|:\s)[^\r\n"'<>|,;)\]]|(?<=\w)'(?=\w))*[^\s\r\n"'<>|,;)\]])''',
+    ),
+    path,
+  );
   text = text.replaceAllMapped(
     RegExp(r'''(?<![\w:/.])/(?:[^\s'"/<>]+/)+[^\s'"/<>]+'''),
     path,

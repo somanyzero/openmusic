@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "INGESTION_ALREADY_ACTIVE",
+    "details": [
+      {
+        "ingestion_id": "<uuid-3>"
+      }
+    ],
+    "message": "An ingestion for this file is already in progress",
+    "request_id": "<uuid-4>",
+    "retryable": false
+  }
+}

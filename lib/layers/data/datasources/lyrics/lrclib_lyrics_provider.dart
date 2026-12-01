@@ -19,6 +19,7 @@ class LrclibLyricsProvider implements LyricsProvider {
     this.baseUrl = 'https://lrclib.net',
     this.minimumRequestInterval = const Duration(milliseconds: 350),
     this.requestTimeout = const Duration(seconds: 15),
+    this.enableBroadQueryFallback = false,
     LyricsProviderDelay? delay,
     LyricsProviderClock? clock,
   }) : assert(!minimumRequestInterval.isNegative),
@@ -48,6 +49,7 @@ class LrclibLyricsProvider implements LyricsProvider {
   final String baseUrl;
   final Duration minimumRequestInterval;
   final Duration requestTimeout;
+  final bool enableBroadQueryFallback;
 
   Future<void> _requestTail = Future<void>.value();
   DateTime? _lastRequestCompletedAt;
@@ -96,28 +98,63 @@ class LrclibLyricsProvider implements LyricsProvider {
 
       final fallback = await _get(
         '/api/search',
-        _queryFor(request, search, includeDuration: false),
+        _queryFor(request, search, includeDuration: false, includeAlbum: false),
       );
-      if (fallback.statusCode == 404) {
-        return directAmbiguous == null
-            ? const LyricsProviderNotFound()
-            : _ambiguousResult(directAmbiguous);
+      if (fallback.statusCode != 200 && fallback.statusCode != 404) {
+        return _httpFailure(fallback);
       }
-      if (fallback.statusCode != 200) return _httpFailure(fallback);
 
-      final records = _jsonList(fallback.data)
-          .map((value) => _LrclibRecord.fromJson(_jsonMap(value)))
-          .toList(growable: false);
+      var records = fallback.statusCode == 200
+          ? _parseValidRecords(fallback.data)
+          : const <_LrclibRecord>[];
+
+      var match = records.isEmpty
+          ? const LyricsTrackMatch(disposition: LyricsMatchDisposition.noMatch)
+          : _matcher.match(
+              request,
+              _deduplicateRecords(
+                records,
+                request.duration,
+              ).map((record) => record.candidate),
+            );
+
+      if (match.disposition != LyricsMatchDisposition.accepted &&
+          enableBroadQueryFallback) {
+        final broadQueries = <String>[
+          '${search.artist} ${search.title}'.trim(),
+          if (search.title.trim().length >= 4) search.title.trim(),
+        ];
+        for (final q in broadQueries) {
+          if (q.isEmpty) continue;
+          final broad = await _get('/api/search', {'q': q});
+          if (broad.statusCode == 200) {
+            final broadRecords = _parseValidRecords(broad.data);
+            if (broadRecords.isNotEmpty) {
+              final combined = _deduplicateRecords([
+                ...records,
+                ...broadRecords,
+              ], request.duration);
+              final broadMatch = _matcher.match(
+                request,
+                combined.map((r) => r.candidate),
+              );
+              if (broadMatch.disposition == LyricsMatchDisposition.accepted ||
+                  records.isEmpty) {
+                records = combined;
+                match = broadMatch;
+              }
+            }
+          }
+          if (match.disposition == LyricsMatchDisposition.accepted) break;
+        }
+      }
+
       if (records.isEmpty) {
         return directAmbiguous == null
             ? const LyricsProviderNotFound()
             : _ambiguousResult(directAmbiguous);
       }
 
-      final match = _matcher.match(
-        request,
-        records.map((record) => record.candidate),
-      );
       switch (match.disposition) {
         case LyricsMatchDisposition.accepted:
           final record = records.firstWhere(
@@ -195,6 +232,7 @@ class LrclibLyricsProvider implements LyricsProvider {
     LyricsRequest request,
     LyricsSearchCandidate search, {
     required bool includeDuration,
+    bool includeAlbum = true,
   }) {
     final duration = request.duration;
     final usableDuration =
@@ -206,9 +244,79 @@ class LrclibLyricsProvider implements LyricsProvider {
       'artist_name': search.artist,
       if (includeDuration && usableDuration) 'duration': duration.inSeconds,
     };
-    final album = _nonEmpty(request.album);
-    if (album != null) query['album_name'] = album;
+    if (includeAlbum) {
+      final album = _nonEmpty(request.album);
+      if (album != null) query['album_name'] = album;
+    }
     return query;
+  }
+
+  List<_LrclibRecord> _parseValidRecords(dynamic data) {
+    final list = _jsonList(data);
+    final out = <_LrclibRecord>[];
+    for (final item in list) {
+      try {
+        final record = _LrclibRecord.fromJson(_jsonMap(item));
+        final hasContent =
+            record.instrumental ||
+            _nonEmpty(record.plainLyrics) != null ||
+            _nonEmpty(record.syncedLyrics) != null;
+        if (hasContent) out.add(record);
+      } on FormatException {
+        continue;
+      }
+    }
+    return out;
+  }
+
+  /// Collapses multiple LRCLIB crowd-uploads of the exact same normalized
+  /// `(title, artist)` within ±4s so they do not falsely compete with each
+  /// other as "ambiguous" in [LyricsTrackMatcher], preferring synced `.lrc`
+  /// lyrics and closest duration.
+  List<_LrclibRecord> _deduplicateRecords(
+    List<_LrclibRecord> records,
+    Duration? targetDuration,
+  ) {
+    final groups = <String, List<_LrclibRecord>>{};
+    for (final record in records) {
+      final key =
+          '${_matcher.stripBenignTitleNoise(record.title).toLowerCase().trim()}|'
+          '${LyricsTrackMatcher.cleanArtistName(record.artist).toLowerCase().trim()}';
+      groups.putIfAbsent(key, () => []).add(record);
+    }
+
+    final deduped = <_LrclibRecord>[];
+    for (final group in groups.values) {
+      if (group.length == 1) {
+        deduped.add(group.first);
+        continue;
+      }
+      group.sort((a, b) {
+        final aSynced = _nonEmpty(a.syncedLyrics) != null ? 1 : 0;
+        final bSynced = _nonEmpty(b.syncedLyrics) != null ? 1 : 0;
+        if (aSynced != bSynced) return bSynced.compareTo(aSynced);
+        if (targetDuration != null && targetDuration > Duration.zero) {
+          final aDelta =
+              (a.duration.inMilliseconds - targetDuration.inMilliseconds).abs();
+          final bDelta =
+              (b.duration.inMilliseconds - targetDuration.inMilliseconds).abs();
+          if (aDelta != bDelta) return aDelta.compareTo(bDelta);
+        }
+        return a.sourceId.compareTo(b.sourceId);
+      });
+      final kept = <_LrclibRecord>[group.first];
+      for (final other in group.skip(1)) {
+        final distinctDuration = kept.every(
+          (k) =>
+              (k.duration.inMilliseconds - other.duration.inMilliseconds)
+                  .abs() >
+              4500,
+        );
+        if (distinctDuration) kept.add(other);
+      }
+      deduped.addAll(kept);
+    }
+    return deduped;
   }
 
   LyricsProviderResult _matchedResult(

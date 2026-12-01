@@ -9,7 +9,7 @@ void log(String message) {
   AppLogger.warning(message, operation: 'audio_player.command');
 }
 
-class AudioPlayerService implements AudioPlayerPort {
+class AudioPlayerService implements AudioPlayerPort, ReorderableQueuePort {
   AudioPlayerService({required this.appDir, this.cloudPlayback});
 
   final String appDir;
@@ -180,6 +180,42 @@ class AudioPlayerService implements AudioPlayerPort {
     }
   }
 
+  /// Seam for [JustAudioAdapter]: same as [setQueue] for sources that were
+  /// already built from resolved tracks.
+  Future<void> setSources(
+    List<AudioSource> sources, {
+    int index = 0,
+    Duration initialPosition = Duration.zero,
+  }) async {
+    try {
+      await _player.stop();
+      await _player.setAudioSources(
+        sources,
+        initialIndex: index,
+        initialPosition: initialPosition,
+      );
+    } catch (e, st) {
+      log(
+        '[AudioPlayerService.setQueue] Error setting queue: $e, stackTrace: $st',
+      );
+      rethrow;
+    }
+  }
+
+  /// Seam for [JustAudioAdapter]: same as [appendQueue] for built sources.
+  Future<void> appendSources(List<AudioSource> sources) async {
+    if (sources.isEmpty) return;
+    try {
+      await _player.addAudioSources(sources);
+    } catch (e, st) {
+      log(
+        '[AudioPlayerService.appendQueue] Error appending queue: '
+        '$e, stackTrace: $st',
+      );
+      rethrow;
+    }
+  }
+
   @override
   Future<void> removeQueueItemsAt(List<int> indices) async {
     if (indices.isEmpty) return;
@@ -193,6 +229,19 @@ class AudioPlayerService implements AudioPlayerPort {
     } catch (e, st) {
       log(
         '[AudioPlayerService.removeQueueItemsAt] Error removing queue items: '
+        '$e, stackTrace: $st',
+      );
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> moveQueueItem(int from, int to) async {
+    try {
+      await _player.moveAudioSource(from, to);
+    } catch (e, st) {
+      log(
+        '[AudioPlayerService.moveQueueItem] Error moving $from to $to: '
         '$e, stackTrace: $st',
       );
       rethrow;

@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "UNAUTHORIZED",
+    "message": "Authentication required",
+    "request_id": "<uuid-11>",
+    "retryable": false
+  }
+}

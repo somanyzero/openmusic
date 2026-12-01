@@ -1,29 +1,33 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/utils/locale_keys.dart';
 import 'package:owlsonic/layers/domain/entities/playlist.dart';
+import 'package:owlsonic/layers/presentation/features/desktop_shell/ui/desktop_shell.dart';
 import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist/playlist_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/snackbars/custom_snack_bar.dart';
 import 'package:uuid/uuid.dart';
 
 Future<void> showCreatePlaylist(BuildContext context) {
   if (AppLayout.isDesktopPlatform) {
-    return showDialog<void>(
-      context: context,
-      builder: (_) => const Dialog(
-        backgroundColor: AppColors.surface,
-        child: SizedBox(width: 420, child: CreatePlaylistSheet()),
-      ),
+    if (DesktopShell.requestInlineCreatePlaylist(context)) {
+      return Future<void>.value();
+    }
+    return AdaptivePresentation.showPopover<void>(
+      context,
+      width: 340,
+      maxHeight: 380,
+      builder: (_) => const CreatePlaylistSheet(),
     );
   }
-  return showModalBottomSheet<void>(
-    useRootNavigator: true,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
-    context: context,
+
+  return AdaptivePresentation.showSurface<void>(
+    context,
+    maxWidth: 420,
+    maxHeight: 520,
     builder: (_) => const CreatePlaylistSheet(),
   );
 }
@@ -90,12 +94,12 @@ class _CreatePlaylistSheetState extends State<CreatePlaylistSheet> {
         decoration: BoxDecoration(
           color: AppBlur.sheetColor,
           borderRadius: desktop
-              ? BorderRadius.circular(AppRadius.xl)
+              ? BorderRadius.circular(AppRadius.l)
               : const BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
         ),
         padding: EdgeInsets.fromLTRB(
           AppSpacing.xl,
-          0,
+          desktop ? AppSpacing.l : 0,
           AppSpacing.xl,
           AppSpacing.xxl + bottomInset,
         ),

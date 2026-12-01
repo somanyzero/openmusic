@@ -1,0 +1,98 @@
+{
+  "generated_at": "<timestamp>",
+  "sections": [
+    {
+      "chart": null,
+      "id": "continue_listening",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recent_library",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "shared_new",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recommended",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "popular",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_music_videos",
+        "data_source": null,
+        "freshness": "none",
+        "observed_at": null,
+        "provider": "youtube",
+        "provider_status": "NEVER_SYNCED",
+        "ranking_basis": null,
+        "refreshed_at": null,
+        "region": "global"
+      },
+      "id": "youtube_top",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_songs",
+        "data_source": null,
+        "freshness": "none",
+        "observed_at": null,
+        "provider": "spotify",
+        "provider_status": "NEVER_SYNCED",
+        "ranking_basis": null,
+        "refreshed_at": null,
+        "region": "global"
+      },
+      "id": "spotify_top",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": {
+        "chart_kind": "top_tracks",
+        "data_source": null,
+        "freshness": "none",
+        "observed_at": null,
+        "provider": "soundcloud",
+        "provider_status": "NEVER_SYNCED",
+        "ranking_basis": null,
+        "refreshed_at": null,
+        "region": "global"
+      },
+      "id": "soundcloud_top",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    }
+  ],
+  "wave": {
+    "modes": {
+      "balanced": true,
+      "discover": true,
+      "my_library": true
+    }
+  }
+}

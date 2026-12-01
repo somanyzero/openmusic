@@ -1,0 +1,18 @@
+{
+  "items": [
+    {
+      "added_at": "<timestamp>",
+      "album_title": "Album",
+      "artist_name": "Artist",
+      "artwork_url": "https://img.example.com/a.jpg",
+      "duration_ms": 200000,
+      "favorite": false,
+      "id": "<uuid-1>",
+      "provider": "spotify",
+      "provider_track_id": "sp-0001",
+      "title": "Song",
+      "updated_at": "<timestamp>"
+    }
+  ],
+  "next_cursor": null
+}

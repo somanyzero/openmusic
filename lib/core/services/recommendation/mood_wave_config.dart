@@ -1,3 +1,5 @@
+import '../../../layers/domain/entities/wave_session.dart';
+
 class MoodWaveConfig {
   const MoodWaveConfig({
     this.batchSize = 5,
@@ -16,6 +18,12 @@ class MoodWaveConfig {
     this.calmValenceStep = 0,
     this.calmArousalStep = 0.08,
     this.moodNormalizationDistance = 2.8284271247461903,
+    this.stayMoodSigma = 0.14,
+    this.shiftMoodSigma = 0.20,
+    this.exploreMoodSigma = 0.30,
+    this.staySeedProfileWeight = 0.65,
+    this.shiftSeedProfileWeight = 0.50,
+    this.exploreSeedProfileWeight = 0.30,
   }) : assert(batchSize > 0),
        assert(remainingQueueThreshold >= 0),
        assert(recentContextSize > 0),
@@ -32,10 +40,39 @@ class MoodWaveConfig {
        assert(liftArousalStep >= 0),
        assert(calmValenceStep >= 0),
        assert(calmArousalStep >= 0),
-       assert(moodNormalizationDistance > 0);
+       assert(moodNormalizationDistance > 0),
+       assert(stayMoodSigma > 0),
+       assert(shiftMoodSigma > 0),
+       assert(exploreMoodSigma > 0),
+       assert(staySeedProfileWeight >= 0 && staySeedProfileWeight <= 1),
+       assert(shiftSeedProfileWeight >= 0 && shiftSeedProfileWeight <= 1),
+       assert(exploreSeedProfileWeight >= 0 && exploreSeedProfileWeight <= 1);
 
-  static const algorithmVersion = 'mood_wave_v1';
+  static const algorithmVersion = 'mood_wave_v2';
   static const temporalAlgorithmVersion = 'temporal_dtw_v1';
+
+  /// Default internal reach derived from [mode] when the user chooses only a
+  /// mood point + style (no manual radius slider).
+  static double radiusForMode(MoodWaveMode mode) => switch (mode) {
+    MoodWaveMode.stay => 0.16,
+    MoodWaveMode.lift => 0.22,
+    MoodWaveMode.calm => 0.22,
+    MoodWaveMode.explore => 0.30,
+  };
+
+  double baseSigmaForMode(MoodWaveMode mode) => switch (mode) {
+    MoodWaveMode.stay => stayMoodSigma,
+    MoodWaveMode.lift => shiftMoodSigma,
+    MoodWaveMode.calm => shiftMoodSigma,
+    MoodWaveMode.explore => exploreMoodSigma,
+  };
+
+  double seedProfileWeightForMode(MoodWaveMode mode) => switch (mode) {
+    MoodWaveMode.stay => staySeedProfileWeight,
+    MoodWaveMode.lift => shiftSeedProfileWeight,
+    MoodWaveMode.calm => shiftSeedProfileWeight,
+    MoodWaveMode.explore => exploreSeedProfileWeight,
+  };
 
   final int batchSize;
   final int remainingQueueThreshold;
@@ -53,4 +90,10 @@ class MoodWaveConfig {
   final double calmValenceStep;
   final double calmArousalStep;
   final double moodNormalizationDistance;
+  final double stayMoodSigma;
+  final double shiftMoodSigma;
+  final double exploreMoodSigma;
+  final double staySeedProfileWeight;
+  final double shiftSeedProfileWeight;
+  final double exploreSeedProfileWeight;
 }

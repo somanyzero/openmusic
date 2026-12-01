@@ -4,6 +4,7 @@ import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/core/services/cloud/play_event_queue.dart';
 import 'package:owlsonic/layers/data/database/app_database.dart';
 import 'package:owlsonic/layers/data/repositories/cloud_local_store.dart';
+import 'package:owlsonic/layers/data/repositories/playlist_entry_ordering.dart';
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_models.dart';
 import 'package:owlsonic/layers/domain/entities/listening_summary.dart';
 import 'package:owlsonic/layers/domain/entities/mood_map.dart';
@@ -221,19 +222,25 @@ class CloudAwarePlaylistRepository implements PlaylistRepository {
     if (current.revision != expectedRevision) {
       throw ConflictFailure('playlist', playlistId);
     }
-    final items = await _cloud.store.playlistItems(playlistId);
+    // The full server list, external entries included: the server wants every
+    // item, and external ones keep the slots they have.
+    final entries = await _cloud.store.playlistEntries(playlistId);
     final byTrack = <String, List<String>>{};
-    for (final item in items) {
-      byTrack.putIfAbsent(item.trackId, () => []).add(item.itemId);
+    for (final entry in entries.where((e) => !e.isExternal)) {
+      byTrack.putIfAbsent(entry.trackId!, () => []).add(entry.itemId);
     }
     // Every backend item must be listed; duplicates of a track stay together.
-    final itemIds = [
+    final trackOrder = [
       for (final trackId in trackIds) ...?byTrack.remove(trackId),
       for (final rest in byTrack.values) ...rest,
     ];
+    final itemIds = mergeReorder(entries, trackOrder);
     await _cloud.store.applyPlaylistDetail(
       await _remote.reorder(playlistId, itemIds),
     );
+    if (entries.any((e) => e.isExternal)) {
+      await _cloud.store.setEntryPositions(playlistId, itemIds);
+    }
     _cloud.requestSync();
   }
 

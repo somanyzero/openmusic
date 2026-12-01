@@ -27,12 +27,13 @@ class CloudStatusLine extends StatelessWidget {
             return const SizedBox.shrink();
           }
           final failed = status.kind == CloudStatusKind.failed;
+          final canRetry = failed || status.kind == CloudStatusKind.offline;
           return Padding(
             padding: padding,
             child: InkWell(
               key: const ValueKey('cloud-status-line'),
               borderRadius: BorderRadius.circular(8),
-              onTap: failed
+              onTap: canRetry
                   ? context.read<CloudStatusCubit>().retry
                   : () => context.pushNamed(AppRouterNames.account),
               child: ConstrainedBox(
@@ -87,11 +88,13 @@ class _StatusMark extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (kind == CloudStatusKind.syncing || kind == CloudStatusKind.uploading) {
-      return const SizedBox.square(
-        dimension: 10,
-        child: CircularProgressIndicator(
-          strokeWidth: 1.5,
-          color: AppColors.muted,
+      return const RepaintBoundary(
+        child: SizedBox.square(
+          dimension: 10,
+          child: CircularProgressIndicator(
+            strokeWidth: 1.5,
+            color: AppColors.muted,
+          ),
         ),
       );
     }

@@ -351,4 +351,58 @@ void main() {
       expect(frame.fileName, isNull);
     },
   );
+
+  test(
+    'every allowlisted analytics event reaches transport with clean payload',
+    () async {
+      final fake = _FakeTransport()..setupGate.complete();
+      final tracker = _tracker(fake);
+      await tracker.setEnabled(true);
+
+      await tracker.logEvent('registration_completed');
+      await tracker.logEvent(
+        'music_import_completed',
+        properties: {'source_category': 'soundcloud'},
+      );
+      await tracker.logEvent(
+        'music_import_failed',
+        properties: {'source_category': 'youtube', 'error_category': 'network'},
+      );
+      await tracker.logEvent('first_playback_started');
+      await tracker.logEvent(
+        'wave_started',
+        properties: {'wave_mode': 'artist'},
+      );
+      await tracker.logEvent(
+        'offline_download_completed',
+        properties: {'source_category': 'cloud'},
+      );
+      await tracker.logEvent(
+        'sync_failed',
+        properties: {'error_category': 'server'},
+      );
+
+      expect(
+        fake.events.map((e) => e.name).toSet(),
+        PostHogAnalyticsTracker.eventNames,
+      );
+      expect(fake.events.last.properties['error_category'], 'server');
+    },
+  );
+
+  test('macOS and iOS Info.plist disable PostHog native auto-init', () {
+    for (final path in ['macos/Runner/Info.plist', 'ios/Runner/Info.plist']) {
+      final content = File(path).readAsStringSync();
+      expect(
+        content,
+        contains('<key>com.posthog.posthog.AUTO_INIT</key>'),
+        reason: '$path should disable PostHog auto-init',
+      );
+      expect(
+        content,
+        contains('<false/>'),
+        reason: '$path should set AUTO_INIT to false',
+      );
+    }
+  });
 }

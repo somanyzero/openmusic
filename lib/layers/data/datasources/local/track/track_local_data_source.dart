@@ -11,5 +11,6 @@ abstract class TrackLocalDataSource {
   Future<List<TrackDto>> getTracksByIds(List<String> ids);
   Future<void> saveTrack(TrackDto track);
   Future<bool> updateTrackMetadata(TrackDto track);
+  Future<void> setTrackLikeLevel(String trackId, int likeLevel);
   Stream<void> watchChanges();
 }

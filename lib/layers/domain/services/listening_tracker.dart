@@ -1,5 +1,7 @@
 import 'package:uuid/uuid.dart';
 
+import 'package:owlsonic/layers/domain/entities/playable_ref.dart';
+
 import 'package:owlsonic/layers/domain/entities/listening_event.dart';
 import 'package:owlsonic/layers/domain/usecases/save_listening_event_use_case.dart';
 
@@ -275,6 +277,12 @@ class ListeningTracker {
   }) {
     final saveEvent = _saveEvent;
     if (saveEvent == null) return Future.value();
+    // A provider item played from a shared stream is not a library track:
+    // there is nothing to attach a listening record to.
+    if (isVirtualPlayableId(trackId) ||
+        (previousTrackId != null && isVirtualPlayableId(previousTrackId))) {
+      return Future.value();
+    }
     return saveEvent(
       ListeningEvent(
         id: _createId(),

@@ -26,22 +26,6 @@ class TrackRemovalRepositoryImpl implements TrackRemovalRepository {
       )..where((row) => row.trackId.equals(trackId))).get();
       final artistIds = artistRows.map((row) => row.artistId).toSet();
 
-      final assets = [
-        track.pathToFile,
-        track.imageUrl,
-      ].whereType<String>().where((asset) => asset.isNotEmpty).toSet();
-      for (final asset in assets) {
-        await database
-            .into(database.fileCleanupTaskTable)
-            .insert(
-              FileCleanupTaskTableCompanion.insert(
-                path: asset,
-                createdAt: DateTime.now(),
-              ),
-              mode: InsertMode.insertOrIgnore,
-            );
-      }
-
       await (database.delete(
         database.downloadTaskTable,
       )..where((row) => row.trackId.equals(trackId))).go();
@@ -55,10 +39,35 @@ class TrackRemovalRepositoryImpl implements TrackRemovalRepository {
         database.trackTable,
       )..where((row) => row.id.equals(trackId))).go();
 
+      final assets = [
+        track.pathToFile,
+        track.imageUrl,
+      ].whereType<String>().where((asset) => asset.isNotEmpty).toSet();
+      if (assets.isNotEmpty) {
+        final referencedManagedPaths = await _referencedManagedPaths();
+        for (final asset in assets) {
+          final managed = _resolveManagedPath(asset);
+          if (managed == null || referencedManagedPaths.contains(managed)) {
+            continue;
+          }
+          await database
+              .into(database.fileCleanupTaskTable)
+              .insert(
+                FileCleanupTaskTableCompanion.insert(
+                  path: asset,
+                  createdAt: DateTime.now(),
+                ),
+                mode: InsertMode.insertOrIgnore,
+              );
+        }
+      }
+
       for (final artistId in artistIds) {
-        final stillReferenced = await (database.select(
-          database.trackArtistTable,
-        )..where((row) => row.artistId.equals(artistId))).getSingleOrNull();
+        final stillReferenced =
+            await (database.select(database.trackArtistTable)
+                  ..where((row) => row.artistId.equals(artistId))
+                  ..limit(1))
+                .getSingleOrNull();
         if (stillReferenced == null) {
           await (database.delete(
             database.artistTable,
@@ -73,8 +82,17 @@ class TrackRemovalRepositoryImpl implements TrackRemovalRepository {
   @override
   Future<void> cleanupPending() async {
     final tasks = await database.select(database.fileCleanupTaskTable).get();
+    if (tasks.isEmpty) return;
+    final referencedManagedPaths = await _referencedManagedPaths();
     for (final task in tasks) {
-      if (await _deleteOwnedAsset(task.path)) {
+      final managed = _resolveManagedPath(task.path);
+      if (managed == null || referencedManagedPaths.contains(managed)) {
+        await (database.delete(
+          database.fileCleanupTaskTable,
+        )..where((row) => row.path.equals(task.path))).go();
+        continue;
+      }
+      if (await _deleteOwnedAsset(managed)) {
         await (database.delete(
           database.fileCleanupTaskTable,
         )..where((row) => row.path.equals(task.path))).go();
@@ -82,23 +100,44 @@ class TrackRemovalRepositoryImpl implements TrackRemovalRepository {
     }
   }
 
-  Future<bool> _deleteOwnedAsset(String storedPath) async {
-    if (storedPath.isEmpty || Uri.tryParse(storedPath)?.hasScheme == true) {
-      return true;
+  Future<Set<String>> _referencedManagedPaths() async {
+    final rows = await database.select(database.trackTable).get();
+    final referenced = <String>{};
+    for (final row in rows) {
+      final audioPath = _resolveManagedPath(row.pathToFile);
+      if (audioPath != null) referenced.add(audioPath);
+      final imagePath = _resolveManagedPath(row.imageUrl);
+      if (imagePath != null) referenced.add(imagePath);
     }
+    return referenced;
+  }
+
+  String? _resolveManagedPath(String? storedPath) {
+    if (storedPath == null || storedPath.isEmpty) return null;
+    final uri = Uri.tryParse(storedPath);
+    if (uri != null &&
+        uri.hasScheme &&
+        uri.scheme.length > 1 &&
+        uri.scheme != 'file') {
+      return null;
+    }
+    final rawPath = uri?.scheme == 'file' ? uri!.toFilePath() : storedPath;
     final root = path.normalize(path.absolute(appDir));
     final candidate = path.normalize(
-      path.isAbsolute(storedPath) ? storedPath : path.join(root, storedPath),
+      path.isAbsolute(rawPath) ? rawPath : path.join(root, rawPath),
     );
-    if (candidate != root && !path.isWithin(root, candidate)) return true;
+    if (!path.isWithin(root, candidate)) return null;
+    return candidate;
+  }
 
+  Future<bool> _deleteOwnedAsset(String managedCandidate) async {
     try {
-      final file = File(candidate);
+      final file = File(managedCandidate);
       if (await file.exists()) await file.delete();
       return true;
     } catch (error, stackTrace) {
       await AppLogger.log(
-        '[TrackRemovalRepository] Failed to delete $candidate: '
+        '[TrackRemovalRepository] Failed to delete $managedCandidate: '
         '$error, stackTrace: $stackTrace',
       );
       return false;

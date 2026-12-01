@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "CATALOG_TRACK_NOT_FOUND",
+    "message": "Catalog track not found",
+    "retryable": false,
+    "request_id": "req-1",
+    "details": []
+  }
+}

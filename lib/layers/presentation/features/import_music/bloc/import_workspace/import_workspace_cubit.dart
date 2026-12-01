@@ -31,6 +31,7 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
   /// writing a local-only track.
   final CloudImportService? _cloudImport;
   bool _cancelRequested = false;
+  int _scanGeneration = 0;
 
   Future<void> pickFiles() => _select(_scan.pickFiles);
 
@@ -74,6 +75,7 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
   }
 
   Future<void> _scanPaths(List<String> paths) async {
+    final generation = ++_scanGeneration;
     final base = state.phase == ImportPhase.done
         ? const ImportWorkspaceState()
         : state;
@@ -107,15 +109,34 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
       ),
     );
 
-    for (final path in fresh) {
-      final scanned = await _scan.scan(path, batchIdentities: batchIdentities);
-      if (isClosed) return;
-      items = [for (final item in items) item.path == path ? scanned : item];
-      if (scanned.canImport) selected.add(path);
-      emit(state.copyWith(items: items, selected: {...selected}));
+    try {
+      for (final path in fresh) {
+        final scanned = await _scan.scan(
+          path,
+          batchIdentities: batchIdentities,
+        );
+        if (isClosed || generation != _scanGeneration) return;
+        items = [for (final item in items) item.path == path ? scanned : item];
+        if (scanned.canImport) selected.add(path);
+        emit(state.copyWith(items: items, selected: {...selected}));
+      }
+      if (isClosed || generation != _scanGeneration) return;
+      emit(state.copyWith(phase: ImportPhase.review));
+    } catch (error, stackTrace) {
+      if (isClosed || generation != _scanGeneration) return;
+      emit(
+        state.copyWith(
+          phase: base.items.isEmpty ? ImportPhase.idle : ImportPhase.review,
+          items: base.items,
+          selected: {...base.selected},
+          error: UiError.fromException(
+            error,
+            stackTrace,
+            operation: 'import_workspace.scan',
+          ),
+        ),
+      );
     }
-    if (isClosed) return;
-    emit(state.copyWith(phase: ImportPhase.review));
   }
 
   void toggle(String path) {
@@ -154,6 +175,7 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
 
   void reset() {
     if (state.phase == ImportPhase.importing) return;
+    _scanGeneration++;
     emit(
       const ImportWorkspaceState().copyWith(
         completionSerial: state.completionSerial,
@@ -193,21 +215,29 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
 
   Future<void> _runImport(List<String> paths) async {
     if (paths.isEmpty || state.busy) return;
+    final validPaths = [
+      for (final path in paths)
+        if (state.items.any(
+          (item) => item.path == path && item.preview != null,
+        ))
+          path,
+    ];
+    if (validPaths.isEmpty) return;
     final cloud = _cloudImport;
     if (cloud != null && await cloud.autoUploadAllowed()) {
-      return _runCloudImport(cloud, paths);
+      return _runCloudImport(cloud, validPaths);
     }
     _cancelRequested = false;
     var items = _withStatus(
       state.items,
-      paths.toSet(),
+      validPaths.toSet(),
       ImportItemStatus.queued,
     );
     emit(
       state.copyWith(
         phase: ImportPhase.importing,
         items: items,
-        importTotal: paths.length,
+        importTotal: validPaths.length,
         importDone: 0,
         clearError: true,
       ),
@@ -215,8 +245,13 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
 
     var added = 0;
     var done = 0;
-    for (final path in paths) {
+    for (final path in validPaths) {
       if (_cancelRequested) break;
+      final preview = items
+          .where((item) => item.path == path)
+          .firstOrNull
+          ?.preview;
+      if (preview == null) continue;
       items = _replace(
         items,
         path,
@@ -227,7 +262,6 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
       );
       emit(state.copyWith(items: items));
 
-      final preview = items.firstWhere((item) => item.path == path).preview!;
       final outcome = await _importItem(preview);
       if (isClosed) return;
       done++;
@@ -301,10 +335,10 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
       ),
     );
 
+    final byPath = {for (final item in items) item.path: item};
     final sources = [
       for (final path in paths)
-        if (items.firstWhere((item) => item.path == path).preview
-            case final preview?)
+        if (byPath[path]?.preview case final preview?)
           CloudImportSource(
             key: path,
             audioPath: path,
@@ -314,25 +348,28 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
             year: preview.year,
             artworkPath: _localFile(preview.artworkUrl),
             sourceProvider: communityProviderFor(preview.source),
-            contentIdentity: items
-                .firstWhere((item) => item.path == path)
-                .contentIdentity,
+            contentIdentity: byPath[path]?.contentIdentity,
           ),
     ];
 
-    var added = 0;
-    var done = 0;
+    final terminalPhases = <String, CloudUploadPhase>{};
     final results = await cloud.importAll(
       sources,
       onUpdate: (path, upload) {
         if (isClosed) return;
         items = _replace(items, path, (item) => _withUpload(item, upload));
-        if (upload.phase == CloudUploadPhase.succeeded) added++;
-        if (upload.isTerminal) done++;
-        emit(state.copyWith(items: items, importDone: done));
+        if (upload.isTerminal) {
+          terminalPhases[path] = upload.phase;
+        }
+        emit(state.copyWith(items: items, importDone: terminalPhases.length));
       },
     );
     if (isClosed) return;
+    for (final entry in results.entries) {
+      if (entry.value.isTerminal) {
+        terminalPhases[entry.key] = entry.value.phase;
+      }
+    }
     items = [
       for (final item in items)
         switch (results[item.path]) {
@@ -343,6 +380,9 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
                 : item,
         },
     ];
+    final added = terminalPhases.values
+        .where((phase) => phase == CloudUploadPhase.succeeded)
+        .length;
     final cancelled = _cancelRequested;
     _cancelRequested = false;
     emit(
@@ -351,7 +391,7 @@ class ImportWorkspaceCubit extends Cubit<ImportWorkspaceState> {
             ? ImportPhase.review
             : ImportPhase.done,
         items: items,
-        importDone: done,
+        importDone: terminalPhases.length,
         completionSerial: state.completionSerial + 1,
         lastAddedCount: added,
       ),

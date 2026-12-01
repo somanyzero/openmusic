@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math' as math;
+
 import 'package:dio/dio.dart';
 import 'package:owlsonic/core/config/owlsonic_api_config.dart';
 import 'package:owlsonic/core/network/owlsonic/auth_session.dart';
@@ -11,6 +16,8 @@ typedef JsonMap = Map<String, dynamic>;
 ///
 /// - attaches `Authorization: Bearer` for authenticated calls;
 /// - on 401 performs one shared refresh and retries the request once;
+/// - retries idempotent calls (`GET` / `HEAD` / `Idempotency-Key`, excluding
+///   fast-fail `/v1/playback/`) on transient transport / 502-504 blips;
 /// - converts every failure into [OwlSonicApiException];
 /// - logs one line per call (method, path, status, duration, request id and,
 ///   on failure, the underlying transport error), never bodies, query values,
@@ -21,9 +28,13 @@ class OwlSonicApiClient {
     required AuthSession session,
     Dio? dio,
     DateTime Function()? now,
+    int? maxTransientRetries,
+    Future<void> Function(Duration delay)? sleep,
   }) : _config = config,
        _session = session,
        _now = now ?? (() => DateTime.now().toUtc()),
+       _maxTransientRetries = maxTransientRetries ?? config.maxTransientRetries,
+       _sleep = sleep ?? Future<void>.delayed,
        _dio =
            dio ??
            Dio(
@@ -34,14 +45,28 @@ class OwlSonicApiClient {
                responseType: ResponseType.json,
              ),
            ) {
+    if (dio == null && _dio.transformer is BackgroundTransformer) {
+      (_dio.transformer as BackgroundTransformer).jsonDecodeCallback =
+          _decodeJsonOffMainIsolate;
+    }
     if (config.isConfigured) _dio.options.baseUrl = config.baseUrl;
     _session.bindRefresher(_refresh);
+  }
+
+  static FutureOr<dynamic> _decodeJsonOffMainIsolate(String text) {
+    if (text.length > 32768) {
+      return Isolate.run(() => jsonDecode(text));
+    }
+    return jsonDecode(text);
   }
 
   final OwlSonicApiConfig _config;
   final AuthSession _session;
   final DateTime Function() _now;
+  final int _maxTransientRetries;
+  final Future<void> Function(Duration delay) _sleep;
   final Dio _dio;
+  final math.Random _rng = math.Random();
 
   bool get isConfigured => _config.isConfigured;
   AuthSession get session => _session;
@@ -49,38 +74,88 @@ class OwlSonicApiClient {
   Future<JsonMap> getJson(
     String path, {
     Map<String, Object?>? query,
+    Map<String, String> headers = const {},
     CancelToken? cancelToken,
-  }) async =>
-      _asMap(await _send('GET', path, query: query, cancelToken: cancelToken));
+  }) async => _asMap(
+    await _send(
+      'GET',
+      path,
+      query: query,
+      headers: headers,
+      cancelToken: cancelToken,
+    ),
+  );
 
   Future<JsonMap> postJson(
     String path, {
     Object? body,
     bool authenticated = true,
+    Map<String, String> headers = const {},
     CancelToken? cancelToken,
   }) async => _asMap(
     await _send(
       'POST',
       path,
       body: body,
+      headers: headers,
       authenticated: authenticated,
       cancelToken: cancelToken,
     ),
   );
 
-  Future<JsonMap> patchJson(String path, {required Object body}) async =>
-      _asMap(await _send('PATCH', path, body: body));
+  Future<JsonMap> patchJson(
+    String path, {
+    required Object body,
+    Map<String, String> headers = const {},
+  }) async => _asMap(await _send('PATCH', path, body: body, headers: headers));
 
-  Future<JsonMap> putJson(String path, {required Object body}) async =>
-      _asMap(await _send('PUT', path, body: body));
+  Future<JsonMap> putJson(
+    String path, {
+    required Object body,
+    Map<String, String> headers = const {},
+  }) async => _asMap(await _send('PUT', path, body: body, headers: headers));
 
   /// For endpoints answering 204 / 202 where the body is optional.
   Future<Object?> send(
     String method,
     String path, {
     Object? body,
+    Map<String, String> headers = const {},
     bool authenticated = true,
-  }) => _send(method, path, body: body, authenticated: authenticated);
+  }) => _send(
+    method,
+    path,
+    body: body,
+    headers: headers,
+    authenticated: authenticated,
+  );
+
+  /// Raw `application/octet-stream` upload. [openStream] is called per attempt
+  /// (a 401 retry needs a fresh stream) and must yield exactly [length] bytes;
+  /// `Content-Length` is set from it, never chunked.
+  Future<JsonMap> putOctetStream(
+    String path, {
+    required Stream<List<int>> Function() openStream,
+    required int length,
+    Map<String, String> headers = const {},
+    ProgressCallback? onSendProgress,
+    CancelToken? cancelToken,
+    Duration? timeout,
+  }) async => _asMap(
+    await _send(
+      'PUT',
+      path,
+      bodyBuilder: () async => openStream(),
+      headers: {
+        ...headers,
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': '$length',
+      },
+      onSendProgress: onSendProgress,
+      cancelToken: cancelToken,
+      timeout: timeout ?? _config.uploadTimeout,
+    ),
+  );
 
   /// Multipart upload. [buildForm] is invoked per attempt because a FormData
   /// stream cannot be replayed after a 401 retry.
@@ -102,12 +177,40 @@ class OwlSonicApiClient {
     ),
   );
 
+  bool _canAutoRetry(
+    String method,
+    String path,
+    Map<String, String> headers,
+    OwlSonicApiException error,
+  ) {
+    if (_maxTransientRetries <= 0 || path.startsWith('/v1/playback/')) {
+      return false;
+    }
+    final upper = method.toUpperCase();
+    final safeOrIdempotent =
+        upper == 'GET' ||
+        upper == 'HEAD' ||
+        headers.keys.any((k) => k.toLowerCase() == 'idempotency-key');
+    if (!safeOrIdempotent) return false;
+    if (error.isNetwork && error.retryable) return true;
+    final sc = error.statusCode;
+    return error.retryAfter == null && (sc == 502 || sc == 503 || sc == 504);
+  }
+
+  Duration _backoffDelay(int retryIndex) {
+    final baseMs = retryIndex <= 0 ? 350 : 1000 * (1 << (retryIndex - 1));
+    final cappedMs = math.min(baseMs, 3000);
+    final jitterMs = (_rng.nextDouble() * 180).round();
+    return Duration(milliseconds: cappedMs + jitterMs);
+  }
+
   Future<Object?> _send(
     String method,
     String path, {
     Map<String, Object?>? query,
     Object? body,
     Future<FormData> Function()? formBuilder,
+    Future<Object?> Function()? bodyBuilder,
     Map<String, String> headers = const {},
     bool authenticated = true,
     ProgressCallback? onSendProgress,
@@ -116,14 +219,32 @@ class OwlSonicApiClient {
   }) async {
     if (!_config.isConfigured) throw OwlSonicApiException.notConfigured;
 
+    void ensureNotCancelled() {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const OwlSonicApiException(
+          kind: OwlSonicApiErrorKind.cancelled,
+          code: 'cancelled',
+          message: 'Request cancelled',
+          retryable: false,
+        );
+      }
+    }
+
+    ensureNotCancelled();
+
     var attempt = 0;
-    Future<Object?> perform(String? token) async {
+    Future<Object?> performOnce(String? token) async {
+      ensureNotCancelled();
       final stopwatch = Stopwatch()..start();
       final tag = '$method $path#${++attempt}';
       try {
         final response = await _dio.request<Object?>(
           path,
-          data: formBuilder != null ? await formBuilder() : body,
+          data: formBuilder != null
+              ? await formBuilder()
+              : bodyBuilder != null
+              ? await bodyBuilder()
+              : body,
           queryParameters: query == null
               ? null
               : {
@@ -166,6 +287,27 @@ class OwlSonicApiClient {
       }
     }
 
+    Future<Object?> perform(
+      String? token, {
+      void Function()? checkSession,
+    }) async {
+      var retries = 0;
+      while (true) {
+        checkSession?.call();
+        ensureNotCancelled();
+        try {
+          return await performOnce(token);
+        } on OwlSonicApiException catch (error) {
+          if (retries >= _maxTransientRetries ||
+              !_canAutoRetry(method, path, headers, error)) {
+            rethrow;
+          }
+          await _sleep(_backoffDelay(retries));
+          retries++;
+        }
+      }
+    }
+
     if (!authenticated) return perform(null);
 
     // The session this request belongs to: the one a background job was bound
@@ -180,18 +322,21 @@ class OwlSonicApiClient {
     final token = await _session.accessToken();
     if (token == null) throw OwlSonicApiException.signedOut;
     ensureSameSession();
+    ensureNotCancelled();
     try {
-      final result = await perform(token);
+      final result = await perform(token, checkSession: ensureSameSession);
       ensureSameSession();
       return result;
     } on OwlSonicApiException catch (error) {
       if (error.statusCode != 401) rethrow;
       ensureSameSession();
+      ensureNotCancelled();
       final next = await _session.refreshAfterUnauthorized(token, epoch: epoch);
       if (next == null) throw OwlSonicApiException.signedOut;
       ensureSameSession();
-      // Exactly one retry; a second 401 is surfaced, never looped.
-      final result = await perform(next);
+      ensureNotCancelled();
+      // Exactly one 401 refresh retry; transient transport blips still apply.
+      final result = await perform(next, checkSession: ensureSameSession);
       ensureSameSession();
       return result;
     }

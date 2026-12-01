@@ -4,7 +4,9 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 
 import 'artist.dart';
+import 'playable_ref.dart';
 import 'source.dart';
+import 'track_like_level.dart';
 
 class Track extends Equatable {
   final String id;
@@ -20,6 +22,7 @@ class Track extends Equatable {
   final String? filePath;
   final int audioRevision;
   final int metadataRevision;
+  final TrackLikeLevel likeLevel;
 
   const Track({
     required this.id,
@@ -35,6 +38,7 @@ class Track extends Equatable {
     this.imageUrl,
     this.audioRevision = 0,
     this.metadataRevision = 0,
+    this.likeLevel = TrackLikeLevel.none,
   });
 
   @override
@@ -52,6 +56,7 @@ class Track extends Equatable {
     audioRevision,
     trackDescriptor,
     metadataRevision,
+    likeLevel,
   ];
 
   Map<String, dynamic> toJson() {
@@ -69,6 +74,7 @@ class Track extends Equatable {
       'filePath': filePath,
       'audioRevision': audioRevision,
       'metadataRevision': metadataRevision,
+      'likeLevel': likeLevel.value,
     };
   }
 
@@ -95,6 +101,7 @@ class Track extends Equatable {
       imageUrl: json['imageUrl'],
       audioRevision: json['audioRevision'] as int? ?? 0,
       metadataRevision: json['metadataRevision'] as int? ?? 0,
+      likeLevel: TrackLikeLevel.fromValue(json['likeLevel'] as int?),
     );
   }
 
@@ -116,6 +123,7 @@ class Track extends Equatable {
     String? filePath,
     int? audioRevision,
     int? metadataRevision,
+    TrackLikeLevel? likeLevel,
   }) {
     return Track(
       trackDescriptor: trackDescriptor ?? this.trackDescriptor,
@@ -131,14 +139,34 @@ class Track extends Equatable {
       imageUrl: imageUrl ?? this.imageUrl,
       audioRevision: audioRevision ?? this.audioRevision,
       metadataRevision: metadataRevision ?? this.metadataRevision,
+      likeLevel: likeLevel ?? this.likeLevel,
     );
   }
 
   bool get isCloudTrack => source.type == SourceType.owlsonic;
 
+  /// Imported tracks that carry a direct SoundCloud/YouTube locator or a lazy
+  /// `owlsonic-catalog://` query locator can stream immediately through
+  /// `PlaybackResolver` before background R2 hydration finishes.
+  bool get hasStreamableMedia {
+    final media = source.media;
+    if (media == null || media.id.isEmpty) return false;
+    return switch (media.type) {
+      SourceType.soundcloud || SourceType.youtube => true,
+      SourceType.spotify ||
+      SourceType.unknown => media.url.startsWith('owlsonic-catalog://'),
+      _ => false,
+    };
+  }
+
   /// Cloud tracks stream through a backend signed URL when no local copy
-  /// exists, so they are playable without [filePath].
-  bool get isReadyToPlay => filePath != null || isCloudTrack;
+  /// exists, and pending imported tracks with [hasStreamableMedia] stream
+  /// directly via the local provider proxy until hydrated into OwlSonic Cloud.
+  bool get isReadyToPlay =>
+      filePath != null ||
+      isCloudTrack ||
+      isVirtualPlayableId(id) ||
+      hasStreamableMedia;
 }
 
 class TrackDescriptor {

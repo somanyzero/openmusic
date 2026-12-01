@@ -4,9 +4,12 @@ import 'package:flutter/widgets.dart';
 import 'package:get_it/get_it.dart';
 import 'package:owlsonic/core/services/cloud/auto_sync_service.dart';
 import 'package:owlsonic/core/services/cloud/cloud_sync_coordinator.dart';
+import 'package:owlsonic/core/services/cloud/server_capabilities_service.dart';
 import 'package:owlsonic/core/services/download/download_worker.dart';
+import 'package:owlsonic/core/services/ingestion/audio_ingestion_worker.dart';
 import 'package:owlsonic/core/services/lyrics/lyrics_resolution_worker.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
+import 'package:owlsonic/layers/domain/repositories/download_task_repository.dart';
 import 'package:owlsonic/layers/domain/repositories/track_removal_repository.dart';
 import 'package:owlsonic/layers/domain/usecases/recover_listening_checkpoint_use_case.dart';
 
@@ -94,6 +97,14 @@ class AppBootstrap with WidgetsBindingObserver {
       await override();
       return;
     }
+    if (getIt.isRegistered<DownloadTaskRepository>()) {
+      await getIt<DownloadTaskRepository>()
+          .requeueFailed(
+            codes: DownloadWorker.temporaryFailureCodes,
+            failedBefore: DateTime.now(),
+          )
+          .catchError((Object _) => 0);
+    }
     unawaited(getIt<DownloadWorker>().startProcessing());
     unawaited(getIt<LyricsResolutionWorker>().start());
     // Cached library is already on screen; sync updates it progressively.
@@ -103,6 +114,11 @@ class AppBootstrap with WidgetsBindingObserver {
     if (getIt.isRegistered<AutoSyncService>()) {
       getIt<AutoSyncService>().start();
     }
+    // Starts listening for the signed-in account; it asks the server which 2.0
+    // features are on and keeps everything off until it knows.
+    if (getIt.isRegistered<ServerCapabilitiesService>()) {
+      getIt<ServerCapabilitiesService>();
+    }
   }
 
   Future<void> stop() async {
@@ -110,9 +126,19 @@ class AppBootstrap with WidgetsBindingObserver {
       WidgetsBinding.instance.removeObserver(this);
       _observingLifecycle = false;
     }
+    if (getIt.isRegistered<CloudSyncCoordinator>()) {
+      getIt<CloudSyncCoordinator>().setForeground(false);
+    }
+    if (getIt.isRegistered<AutoSyncService>()) {
+      getIt<AutoSyncService>().stop();
+    }
+    if (getIt.isRegistered<AudioIngestionWorker>()) {
+      getIt<AudioIngestionWorker>().stop();
+    }
     await Future.wait([
-      getIt<DownloadWorker>().stop(),
-      getIt<LyricsResolutionWorker>().stop(),
+      if (getIt.isRegistered<DownloadWorker>()) getIt<DownloadWorker>().stop(),
+      if (getIt.isRegistered<LyricsResolutionWorker>())
+        getIt<LyricsResolutionWorker>().stop(),
     ]);
   }
 }

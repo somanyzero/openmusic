@@ -201,8 +201,19 @@ void main() {
       expect(find.text('Uploading 12 tracks…'), findsOneWidget);
     });
 
-    testWidgets('says when the device is offline', (tester) async {
-      await pumpLine(
+    testWidgets('says when the device is offline and retries on tap', (
+      tester,
+    ) async {
+      expect(
+        derive(
+          sync: const CloudSyncStatus(
+            phase: CloudSyncPhase.failed,
+            lastErrorCode: 'timeout',
+          ),
+        ).kind,
+        CloudStatusKind.offline,
+      );
+      final rig = await pumpLine(
         tester,
         sync: const CloudSyncStatus(
           phase: CloudSyncPhase.failed,
@@ -210,6 +221,9 @@ void main() {
         ),
       );
       expect(find.text('You’re offline'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('cloud-status-line')));
+      expect(rig.syncRequests, 1);
     });
 
     testWidgets('a failed sync can be retried right from the line', (

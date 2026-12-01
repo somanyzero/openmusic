@@ -28,6 +28,16 @@ class UpdateTrackEvent extends TrackEvent {
   List<Object> get props => [track];
 }
 
+class SetTrackLikeLevelEvent extends TrackEvent {
+  final String trackId;
+  final TrackLikeLevel level;
+
+  const SetTrackLikeLevelEvent({required this.trackId, required this.level});
+
+  @override
+  List<Object> get props => [trackId, level];
+}
+
 class _TrackStreamErrored extends TrackEvent {
   final Object error;
   final StackTrace stackTrace;

@@ -8,6 +8,7 @@ import 'package:owlsonic/layers/domain/entities/track.dart';
 import 'package:owlsonic/layers/domain/entities/wave_session.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/player/ui/widgets/wave_card.dart';
+import 'support/ux_harness.dart' show DiskAssetLoader;
 
 void main() {
   const preferencesChannel = MethodChannel(
@@ -53,6 +54,7 @@ void main() {
       EasyLocalization(
         supportedLocales: const [Locale('en'), Locale('ru')],
         path: 'assets/translations',
+        assetLoader: const DiskAssetLoader(),
         fallbackLocale: const Locale('en'),
         startLocale: const Locale('en'),
         child: Builder(
@@ -146,13 +148,9 @@ void main() {
 
     expect(find.byKey(const ValueKey('stop-wave-in-settings')), findsOneWidget);
     expect(find.byKey(const ValueKey('mood-wave-settings')), findsOneWidget);
-    // Starting mood comes first; Style and Variety are secondary and scroll.
-    await tester.dragUntilVisible(
-      find.byKey(const ValueKey('wave-radius')),
-      find.byKey(const ValueKey('mood-wave-settings')),
-      const Offset(0, -80),
-    );
-    expect(find.byKey(const ValueKey('wave-radius')), findsOneWidget);
+    // Starting mood and style are present; manual radius slider is removed.
+    expect(find.byKey(const ValueKey('wave-mode-description')), findsOneWidget);
+    expect(find.byKey(const ValueKey('wave-radius')), findsNothing);
     // Customize no longer embeds a second Mood Map: the mood is chosen in the
     // dedicated picker, and only a short summary lives here.
     expect(find.byKey(const ValueKey('wave-target-map')), findsNothing);

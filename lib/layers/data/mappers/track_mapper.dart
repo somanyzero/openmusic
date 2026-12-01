@@ -1,6 +1,7 @@
 import 'package:owlsonic/layers/domain/entities/artist.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
+import 'package:owlsonic/layers/domain/entities/track_like_level.dart';
 import 'package:owlsonic/layers/data/models/track_dto.dart';
 
 class TrackMapper {
@@ -45,6 +46,7 @@ class TrackMapper {
       imageUrl: dto.imageUrl,
       audioRevision: dto.audioRevision,
       metadataRevision: dto.metadataRevision,
+      likeLevel: TrackLikeLevel.fromValue(dto.likeLevel),
     );
   }
 
@@ -69,6 +71,7 @@ class TrackMapper {
       mediaSourceType: entity.source.media?.type.name,
       mediaSourceId: entity.source.media?.id,
       mediaSourceUrl: entity.source.media?.url,
+      likeLevel: entity.likeLevel.value,
     );
   }
 }

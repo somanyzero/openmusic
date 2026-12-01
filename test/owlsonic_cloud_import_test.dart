@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,16 +10,43 @@ import 'package:owlsonic/core/network/owlsonic/auth_session.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_exception.dart';
 import 'package:owlsonic/core/services/cloud/cloud_import_batch.dart';
 import 'package:owlsonic/core/services/cloud/cloud_import_service.dart';
+import 'package:owlsonic/core/services/cloud/local_library_migration.dart';
 import 'package:owlsonic/layers/data/database/app_database.dart';
+import 'package:owlsonic/layers/data/datasources/local/track/drift/track_drift_local_source.dart';
 import 'package:owlsonic/layers/data/repositories/cloud_local_store.dart';
 import 'package:owlsonic/layers/data/repositories/cloud_upload_store.dart';
 import 'package:owlsonic/layers/data/repositories/owlsonic_track_upload_repository.dart';
+import 'package:owlsonic/layers/data/repositories/track_repository_impl.dart';
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_models.dart';
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_upload.dart';
 import 'package:owlsonic/layers/domain/entities/source.dart';
 import 'package:owlsonic/layers/domain/repositories/cloud_repositories.dart';
 
 import 'support/fake_owlsonic_backend.dart';
+
+class _CallbackAdapter implements HttpClientAdapter {
+  _CallbackAdapter(this._onRequest);
+  final void Function(RequestOptions options, List<int> bytes) _onRequest;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final collected = <int>[];
+    if (requestStream != null) {
+      await for (final chunk in requestStream) {
+        collected.addAll(chunk);
+      }
+    }
+    _onRequest(options, collected);
+    return ResponseBody.fromString('', 200);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
 
 const _uuid = '018f2c3a-0000-7000-8000-000000000001';
 
@@ -661,6 +690,209 @@ void main() {
         expect(ids, isNot(contains('sc1')));
         expect(ids, containsAll(['pending', 'cloud']));
         expect(await uploads.migrationCandidates(), isEmpty);
+      },
+    );
+
+    test(
+      'Spec 020: platform import carries provider_track_id and provider_duration_ms; spotify_match does not',
+      () async {
+        final ytFile = File('${dir.path}/yt_1.m4a')..writeAsBytesSync([1, 2]);
+        final spFile = File('${dir.path}/sp_1.m4a')..writeAsBytesSync([3, 4]);
+        await db
+            .into(db.trackTable)
+            .insert(
+              TrackTableCompanion.insert(
+                id: 'yt_local_1',
+                title: 'YT Song',
+                sourceType: 'youtube',
+                sourceUri: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+                pathToFile: Value(ytFile.path),
+                contentIdentity: const Value('youtube:dQw4w9WgXcQ'),
+                durationMs: const Value(212000),
+              ),
+            );
+        await db
+            .into(db.trackTable)
+            .insert(
+              TrackTableCompanion.insert(
+                id: 'sp_local_1',
+                title: 'SP Song',
+                sourceType: 'spotify',
+                sourceUri:
+                    'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT',
+                pathToFile: Value(spFile.path),
+                contentIdentity: const Value('youtube:dQw4w9WgXcQ'),
+                durationMs: const Value(212000),
+              ),
+            );
+
+        final migration = LocalLibraryMigration(
+          tracks: TrackRepositoryImpl(
+            localDataSource: TrackDriftLocalSource(db),
+          ),
+          uploads: uploads,
+          importer: service(_PathUploader()),
+          appDir: '',
+        );
+        final candidates = await migration.candidates();
+        final ytSource = candidates.firstWhere((c) => c.key == 'yt_local_1');
+        final spSource = candidates.firstWhere((c) => c.key == 'sp_local_1');
+
+        expect(ytSource.sourceProvider, 'youtube');
+        expect(ytSource.providerTrackId, 'dQw4w9WgXcQ');
+        expect(ytSource.providerDurationMs, 212000);
+
+        expect(spSource.sourceProvider, 'spotify_match');
+        expect(spSource.providerTrackId, isNull);
+        expect(spSource.providerDurationMs, isNull);
+
+        final uploader = _PathUploader();
+        await service(uploader).importAll([ytSource, spSource]);
+        final ytJson = uploader.calls
+            .firstWhere((c) => c.manifest.title == 'YT Song')
+            .manifest
+            .toJson();
+        expect(ytJson['source_type'], 'COMMUNITY_IMPORT');
+        expect(ytJson['source_provider'], 'youtube');
+        expect(ytJson['provider_track_id'], 'dQw4w9WgXcQ');
+        expect(ytJson['provider_duration_ms'], 212000);
+
+        final spJson = uploader.calls
+            .firstWhere((c) => c.manifest.title == 'SP Song')
+            .manifest
+            .toJson();
+        expect(spJson['source_provider'], 'spotify_match');
+        expect(spJson.containsKey('provider_track_id'), isFalse);
+        expect(spJson.containsKey('provider_duration_ms'), isFalse);
+      },
+    );
+
+    test(
+      'Spec 022: preflight hit imports with 0 bytes uploaded; miss uploads to presigned S3 without Bearer leak; 404 falls back to multipart',
+      () async {
+        final cloud = FakeCloud(initialTokens: tokens());
+        await cloud.session.restore();
+        final audioFile = File('${dir.path}/scalable.mp3')
+          ..writeAsBytesSync([10, 20, 30, 40]);
+
+        // 1. Preflight HIT -> 0 upload-sessions or multipart calls
+        cloud.backend.on(
+          'POST /v1/tracks/preflight',
+          (_) => FakeReply(201, {
+            'status': 'completed',
+            'deduplicated': true,
+            'track': _trackJson(_uuid),
+          }),
+        );
+        final repoHit = OwlSonicTrackUploadRepository(
+          cloud.client,
+          enableScalableUpload: true,
+        );
+        final hitTrack = await repoHit.upload(
+          CloudUploadRequest(
+            localId: 'l1',
+            audioPath: audioFile.path,
+            manifest: TrackManifest(trackId: _uuid, title: 'Instant'),
+            idempotencyKey: 'owlsonic-upload:preflight-hit-0001',
+          ),
+        );
+        expect(hitTrack.id, _uuid);
+        expect(cloud.backend.to('POST /v1/tracks'), isEmpty);
+        expect(cloud.backend.to('POST /v1/tracks/upload-sessions'), isEmpty);
+
+        // 2. Preflight MISS -> Presigned S3 PUT (no Authorization header!) -> complete -> poll completed
+        final s3Puts =
+            <({String url, List<int> bytes, Map<String, dynamic> headers})>[];
+        final fakeS3 = Dio()
+          ..httpClientAdapter = _CallbackAdapter((options, bytes) {
+            s3Puts.add((
+              url: options.uri.toString(),
+              bytes: bytes,
+              headers: Map<String, dynamic>.from(options.headers),
+            ));
+          });
+        const sid = '018f2c3a-0000-7000-8000-000000000099';
+        var polls = 0;
+        cloud.backend
+          ..on(
+            'POST /v1/tracks/preflight',
+            (_) => const FakeReply(200, {
+              'status': 'upload_required',
+              'deduplicated': false,
+              'track': null,
+            }),
+          )
+          ..on(
+            'POST /v1/tracks/upload-sessions',
+            (_) => const FakeReply(201, {
+              'id': sid,
+              'state': 'created',
+              'track_id': _uuid,
+              'audio_upload': {
+                'url':
+                    'https://r2.example.com/staging/track-uploads/$sid/audio.bin?sig=1',
+                'method': 'PUT',
+                'headers': {'Content-Type': 'application/octet-stream'},
+                'expires_in': 900,
+              },
+              'artwork_upload': null,
+              'reject_code': null,
+              'track': null,
+              'retry_after_seconds': null,
+              'expires_at': '2026-11-29T12:00:00Z',
+            }),
+          )
+          ..on(
+            'POST /v1/tracks/upload-sessions/$sid/complete',
+            (_) => const FakeReply(202, {
+              'id': sid,
+              'state': 'queued',
+              'track_id': _uuid,
+              'audio_upload': null,
+              'artwork_upload': null,
+              'reject_code': null,
+              'track': null,
+              'retry_after_seconds': 1,
+              'expires_at': '2026-11-29T12:00:00Z',
+            }),
+          )
+          ..on('GET /v1/tracks/upload-sessions/$sid', (_) {
+            polls++;
+            return FakeReply(200, {
+              'id': sid,
+              'state': polls < 2 ? 'processing' : 'completed',
+              'track_id': _uuid,
+              'audio_upload': null,
+              'artwork_upload': null,
+              'reject_code': null,
+              'track': polls < 2 ? null : _trackJson(_uuid),
+              'retry_after_seconds': polls < 2 ? 1 : null,
+              'expires_at': '2026-11-29T12:00:00Z',
+            });
+          });
+
+        final repoPresigned = OwlSonicTrackUploadRepository(
+          cloud.client,
+          enableScalableUpload: true,
+          storageHttp: fakeS3,
+          pollInterval: Duration.zero,
+        );
+        final uploadedTrack = await repoPresigned.upload(
+          CloudUploadRequest(
+            localId: 'l2',
+            audioPath: audioFile.path,
+            manifest: TrackManifest(trackId: _uuid, title: 'Presigned'),
+            idempotencyKey: 'owlsonic-upload:presigned-0002',
+          ),
+        );
+        expect(uploadedTrack.id, _uuid);
+        expect(s3Puts, hasLength(1));
+        expect(s3Puts.single.bytes, [10, 20, 30, 40]);
+        expect(
+          s3Puts.single.headers.keys.map((k) => k.toLowerCase()),
+          isNot(contains('authorization')),
+        );
+        expect(polls, 2);
       },
     );
   });

@@ -39,7 +39,7 @@ class WaveReadinessCubit extends Cubit<WaveReadinessState> {
        super(const WaveReadinessState());
 
   /// Default Wave: stay close to the library's average mood.
-  static const defaultRadius = 0.35;
+  static const defaultRadius = 0.16;
   static const defaultMode = MoodWaveMode.stay;
 
   final MoodMapRepository _repository;

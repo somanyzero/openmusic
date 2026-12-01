@@ -32,3 +32,12 @@ abstract interface class DirectDownloadSource {
 abstract interface class TrackAudioFallback {
   Future<TrackPreview?> findFallback(Track track);
 }
+
+/// Finds an alternate YouTube upload when a previously matched video is
+/// age-restricted, geo-blocked, or unavailable (not an IP-wide bot check).
+abstract interface class TrackYoutubeAlternateFallback {
+  Future<TrackPreview?> findAlternateYoutube(
+    Track track, {
+    required Set<String> excludedVideoIds,
+  });
+}

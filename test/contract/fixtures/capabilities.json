@@ -1,0 +1,31 @@
+{
+  "api_features": {
+    "home": true,
+    "home_charts": false,
+    "shared_ingestion": true,
+    "shared_playback": true,
+    "unified_library": true,
+    "wave_candidates": true
+  },
+  "limits": {
+    "accepted_containers": [
+      "mp3",
+      "flac",
+      "m4a",
+      "ogg_vorbis",
+      "ogg_opus",
+      "wav"
+    ],
+    "max_duration_seconds": 1200,
+    "max_upload_bytes": 104857600,
+    "stream_url_ttl_seconds": 900
+  },
+  "server_time": "<timestamp>",
+  "sharing": {
+    "auto_publish": false,
+    "consent_version_required": 1
+  },
+  "sync_capabilities": [
+    "sync-ext.v1"
+  ]
+}

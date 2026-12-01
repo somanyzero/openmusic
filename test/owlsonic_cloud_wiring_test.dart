@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:owlsonic/core/errors/failures/failure.dart';
 import 'package:owlsonic/core/infrastructure/mappers/track_audio_mapper.dart';
 import 'package:owlsonic/core/network/owlsonic/auth_session.dart';
+import 'package:owlsonic/core/network/owlsonic/client_capabilities.dart';
 import 'package:owlsonic/core/network/owlsonic/owlsonic_api_exception.dart';
 import 'package:owlsonic/core/services/audio_player/cloud_stream_audio_source.dart';
 import 'package:owlsonic/core/services/cloud/cloud_import_service.dart';
@@ -14,6 +15,7 @@ import 'package:owlsonic/core/services/cloud/cloud_sync_coordinator.dart';
 import 'package:owlsonic/core/services/cloud/play_event_queue.dart';
 import 'package:owlsonic/core/services/cloud/signed_url_cache.dart';
 import 'package:owlsonic/core/services/cloud/sync_engine.dart';
+import 'package:owlsonic/core/services/cloud/sync_view.dart';
 import 'package:owlsonic/core/telemetry/analytics_tracker.dart';
 import 'package:owlsonic/core/services/track_identity/sha256_track_content_identity_service.dart';
 import 'package:owlsonic/layers/data/database/app_database.dart';
@@ -256,6 +258,72 @@ void main() {
       ]);
       expect(syncRequests, greaterThan(0));
     });
+
+    test(
+      'reorder keeps external entries in their slots and lists every item',
+      () async {
+        const external = '018f2c3a-0000-7000-8000-0000000000e1';
+        const externalEntry = '018f2c3a-0000-7000-8000-0000000000e9';
+        await repo.createPlaylist(
+          Playlist(
+            id: playlistId,
+            name: 'Mixed',
+            trackIds: const [],
+            createdAt: fakeNow,
+          ),
+        );
+        await repo.addTrackToPlaylist(playlistId, sync.t1);
+        await repo.addTrackToPlaylist(playlistId, sync.t2);
+        // The server holds an external item between them (sync-ext.v1).
+        await store.apply(
+          sync.page([
+            sync.ev('playlist.items', 2, {
+              'playlist_id': playlistId,
+              'updated_at': '2026-10-07T12:00:00Z',
+              'items': [
+                {
+                  'item_id': _itemId(1),
+                  'position': 0,
+                  'ref': {'kind': 'track', 'track_id': sync.t1},
+                },
+                {
+                  'item_id': externalEntry,
+                  'position': 1,
+                  'ref': {'kind': 'external', 'external_item_id': external},
+                },
+                {
+                  'item_id': _itemId(2),
+                  'position': 2,
+                  'ref': {'kind': 'track', 'track_id': sync.t2},
+                },
+              ],
+            }, entity: playlistId),
+          ]),
+        );
+        final local = await repo.getPlaylistById(playlistId);
+
+        await repo.reorderTracks(playlistId, [
+          sync.t2,
+          sync.t1,
+        ], expectedRevision: local!.revision);
+
+        expect(
+          remote.calls.last,
+          'reorder ${_itemId(2)},$externalEntry,${_itemId(1)}',
+          reason: 'the server needs every item, the external one in place',
+        );
+        final entries = await store.playlistEntries(playlistId);
+        expect(entries.map((e) => e.itemId), [
+          _itemId(2),
+          externalEntry,
+          _itemId(1),
+        ]);
+        expect((await repo.getPlaylistById(playlistId))!.trackIds, [
+          sync.t2,
+          sync.t1,
+        ]);
+      },
+    );
 
     Future<void> insertLocal(String id) => db
         .into(db.trackTable)
@@ -704,6 +772,417 @@ void main() {
       expect(await db.select(db.trackTable).get(), hasLength(1));
     });
 
+    group('support epoch (FL-001)', () {
+      Future<(CloudSyncCoordinator, _Cursors, _Remote)> build({
+        required _Epochs epochs,
+        String? cursor,
+        int supportEpoch = 2,
+      }) async {
+        final session = await signedIn();
+        final cursors = _Cursors()..value = cursor;
+        final remote = _Remote({
+          null: sync.page(
+            [sync.ev('library.upsert', 2, sync.libraryV2())],
+            mode: SyncMode.snapshot,
+            next: 'fresh',
+          ),
+          'old': sync.page(const [], next: 'old2'),
+        });
+        final coordinator = CloudSyncCoordinator(
+          session: session,
+          configured: true,
+          account: _Account('user-a'),
+          remote: remote,
+          local: store,
+          owner: _Owner(),
+          cursorsFor: (_) => cursors,
+          epochsFor: (_) => epochs,
+          supportEpoch: supportEpoch,
+        );
+        addTearDown(coordinator.dispose);
+        return (coordinator, cursors, remote);
+      }
+
+      test(
+        'a lower stored epoch re-bootstraps once, then records it',
+        () async {
+          final epochs = _Epochs()..value = 1;
+          final (coordinator, cursors, remote) = await build(
+            epochs: epochs,
+            cursor: 'old',
+          );
+
+          await coordinator.requestSync();
+
+          expect(remote.requested, [null], reason: 'old cursor is dropped');
+          expect(cursors.value, 'fresh');
+          expect(epochs.value, 2);
+
+          await coordinator.requestSync();
+          expect(remote.requested, hasLength(2));
+          expect(
+            remote.requested.last,
+            isNotNull,
+            reason: 'no second bootstrap',
+          );
+        },
+      );
+
+      test('no stored epoch keeps the cursor and records the epoch', () async {
+        final epochs = _Epochs();
+        final (coordinator, cursors, remote) = await build(
+          epochs: epochs,
+          cursor: 'old',
+        );
+
+        await coordinator.requestSync();
+
+        expect(remote.requested, ['old']);
+        expect(cursors.value, 'old2');
+        expect(epochs.value, 2);
+      });
+
+      test(
+        'no stored epoch is recorded BEFORE pulling, even if sync fails',
+        () async {
+          final epochs = _Epochs();
+          final session = await signedIn();
+          final coordinator = CloudSyncCoordinator(
+            session: session,
+            configured: true,
+            account: _Account('user-a'),
+            remote: _Remote(const {}, offline: true),
+            local: store,
+            owner: _Owner(),
+            cursorsFor: (_) => _Cursors()..value = 'old',
+            epochsFor: (_) => epochs,
+            supportEpoch: 2,
+          );
+          addTearDown(coordinator.dispose);
+
+          await coordinator.requestSync();
+
+          expect(
+            epochs.value,
+            2,
+            reason:
+                'a run that skipped events then failed must not look '
+                'like a build that never skipped',
+          );
+        },
+      );
+
+      test('epochs are per account; another account is unaffected', () async {
+        final epochsByAccount = <String, _Epochs>{
+          'user-a': _Epochs()..value = 1,
+          'user-b': _Epochs()..value = 2,
+        };
+        final cursorsByAccount = <String, _Cursors>{
+          'user-a': _Cursors()..value = 'old',
+          'user-b': _Cursors()..value = 'old',
+        };
+        final session = await signedIn();
+        final remote = _Remote({
+          null: sync.page(const [], mode: SyncMode.snapshot, next: 'fresh'),
+          'old': sync.page(const [], next: 'old2'),
+        });
+        final coordinator = CloudSyncCoordinator(
+          session: session,
+          configured: true,
+          account: _Account('user-b'),
+          remote: remote,
+          local: store,
+          owner: _Owner(),
+          cursorsFor: (id) => cursorsByAccount[id]!,
+          epochsFor: (id) => epochsByAccount[id]!,
+          supportEpoch: 2,
+        );
+        addTearDown(coordinator.dispose);
+
+        await coordinator.requestSync();
+
+        expect(remote.requested, ['old'], reason: 'B is up to date: delta');
+        expect(cursorsByAccount['user-a']!.value, 'old', reason: 'A untouched');
+        expect(epochsByAccount['user-a']!.value, 1);
+      });
+
+      test('a failed sync does not record the new epoch', () async {
+        final epochs = _Epochs()..value = 1;
+        final session = await signedIn();
+        final coordinator = CloudSyncCoordinator(
+          session: session,
+          configured: true,
+          account: _Account('user-a'),
+          remote: _Remote(const {}, offline: true),
+          local: store,
+          owner: _Owner(),
+          cursorsFor: (_) => _Cursors()..value = 'old',
+          epochsFor: (_) => epochs,
+          supportEpoch: 2,
+        );
+        addTearDown(coordinator.dispose);
+
+        await coordinator.requestSync();
+
+        expect(epochs.value, 1, reason: 'retry must re-bootstrap');
+      });
+    });
+
+    test(
+      'the owner callback follows sign-in, sign-out and account switch',
+      () async {
+        final session = await signedIn();
+        final owners = <String?>[];
+        var accountId = 'user-a';
+        final account = _MutableAccount(() => accountId);
+        final coordinator = CloudSyncCoordinator(
+          session: session,
+          configured: true,
+          account: account,
+          remote: _Remote({
+            null: sync.page(const [], mode: SyncMode.snapshot, next: 'd'),
+            'd': sync.page(const [], next: 'd'),
+          }),
+          local: store,
+          owner: _Owner(),
+          cursorsFor: (_) => _Cursors(),
+          onOwnerChanged: owners.add,
+        );
+        addTearDown(coordinator.dispose);
+
+        await coordinator.start();
+        await coordinator.requestSync();
+        expect(owners.last, 'user-a');
+
+        await session.signOut();
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          owners.last,
+          isNull,
+          reason: 'sign-out clears the owner at once',
+        );
+      },
+    );
+
+    group('sync view reconciliation (sync-ext.v1)', () {
+      const ext = 'sync-ext.v1';
+
+      Future<
+        ({
+          CloudSyncCoordinator coordinator,
+          _Cursors cursors,
+          _Views views,
+          _Remote remote,
+        })
+      >
+      build({
+        String? cursor,
+        String? storedView,
+        Set<String>? serverTokens,
+        Map<String?, SyncPage>? pages,
+        bool offline = false,
+        Future<void> Function()? prepare,
+        String accountId = 'user-a',
+        _Cursors? sharedCursors,
+        _Views? sharedViews,
+      }) async {
+        final cursors = sharedCursors ?? (_Cursors()..value = cursor);
+        final views = sharedViews ?? (_Views()..value = storedView);
+        final remote = _Remote(
+          pages ??
+              {
+                null: sync.page(
+                  const [],
+                  mode: SyncMode.snapshot,
+                  next: 'fresh',
+                ),
+                'old': sync.page(const [], next: 'old2'),
+                'fresh': sync.page(const [], next: 'fresh2'),
+              },
+          offline: offline,
+        );
+        final coordinator = CloudSyncCoordinator(
+          session: await signedIn(),
+          configured: true,
+          account: _Account(accountId),
+          remote: remote,
+          local: store,
+          owner: _Owner(),
+          cursorsFor: (_) => cursors,
+          viewsFor: (_) => views,
+          viewPolicy: SyncViewPolicy(
+            declarable: const ClientCapabilities({ext}),
+            serverTokens: () => serverTokens,
+          ),
+          prepare: prepare,
+        );
+        addTearDown(coordinator.dispose);
+        return (
+          coordinator: coordinator,
+          cursors: cursors,
+          views: views,
+          remote: remote,
+        );
+      }
+
+      test(
+        'legacy cursor + capable server: fresh bootstrap, view recorded',
+        () async {
+          final t = await build(cursor: 'old', serverTokens: {ext});
+          await t.coordinator.requestSync();
+          expect(t.remote.requested, [
+            null,
+          ], reason: 'the legacy cursor is not reused');
+          expect(t.cursors.value, 'fresh');
+          expect(t.views.value, ext);
+        },
+      );
+
+      test('capable cursor and still capable: delta continues', () async {
+        final t = await build(
+          cursor: 'old',
+          storedView: ext,
+          serverTokens: {ext},
+        );
+        await t.coordinator.requestSync();
+        expect(t.remote.requested, ['old']);
+        expect(t.views.value, ext);
+      });
+
+      test(
+        'capable -> legacy (server flag off): rebuild without touching device data',
+        () async {
+          await store.apply(
+            sync.page([sync.ev('library.upsert', 2, sync.libraryV2())]),
+          );
+          await db
+              .into(db.externalLibraryItemTable)
+              .insert(
+                ExternalLibraryItemTableCompanion.insert(
+                  itemId: 'e1',
+                  provider: 'spotify',
+                  providerTrackId: 'x',
+                  title: 'Song',
+                  addedAt: fakeNow,
+                  updatedAt: fakeNow,
+                ),
+              );
+          await db
+              .into(db.trackTable)
+              .insert(
+                TrackTableCompanion.insert(
+                  id: 'local01',
+                  title: 'Mine',
+                  sourceType: 'localFile',
+                  sourceUri: '/m.mp3',
+                  pathToFile: const Value('m.mp3'),
+                ),
+              );
+          final t = await build(
+            cursor: 'old',
+            storedView: ext,
+            serverTokens: <String>{},
+            pages: {
+              null: sync.page(
+                [sync.ev('library.upsert', 2, sync.libraryV2())],
+                mode: SyncMode.snapshot,
+                next: 'fresh',
+              ),
+            },
+          );
+
+          await t.coordinator.requestSync();
+
+          expect(t.remote.requested, [null]);
+          expect(t.views.value, '');
+          expect(await db.select(db.externalLibraryItemTable).get(), isEmpty);
+          final ids = (await db.select(db.trackTable).get()).map((r) => r.id);
+          expect(
+            ids,
+            containsAll(['local01', sync.t1]),
+            reason: 'local state intact',
+          );
+        },
+      );
+
+      test(
+        'server answer unknown: the account keeps its last view and cursor',
+        () async {
+          final t = await build(
+            cursor: 'old',
+            storedView: ext,
+            serverTokens: null,
+          );
+          await t.coordinator.requestSync();
+          expect(t.remote.requested, ['old']);
+          expect(t.views.value, ext);
+        },
+      );
+
+      test('no marker and no capable server: nothing changes', () async {
+        final t = await build(cursor: 'old', serverTokens: <String>{});
+        await t.coordinator.requestSync();
+        expect(t.remote.requested, ['old']);
+        expect(t.views.value, '');
+      });
+
+      test(
+        'an interrupted bootstrap restarts from scratch, once, without wiping again',
+        () async {
+          final t = await build(
+            cursor: 'old',
+            serverTokens: {ext},
+            offline: true,
+          );
+          await t.coordinator.requestSync();
+          expect(t.cursors.value, isNull, reason: 'the stale cursor is gone');
+          expect(
+            t.views.value,
+            ext,
+            reason: 'the new view is recorded up front',
+          );
+
+          // The network returns: a normal bootstrap, no second view change.
+          final again = await build(
+            sharedCursors: t.cursors,
+            sharedViews: t.views,
+            serverTokens: {ext},
+          );
+          await again.coordinator.requestSync();
+          expect(again.remote.requested, [null]);
+          expect(t.cursors.value, 'fresh');
+        },
+      );
+
+      test('views are kept per account', () async {
+        final a = await build(cursor: 'old', serverTokens: {ext});
+        await a.coordinator.requestSync();
+        expect(a.views.value, ext);
+
+        final b = await build(
+          cursor: 'old',
+          storedView: '',
+          serverTokens: <String>{},
+          accountId: 'user-b',
+        );
+        await b.coordinator.requestSync();
+        expect(b.remote.requested, ['old']);
+        expect(b.views.value, '');
+        expect(a.views.value, ext);
+      });
+
+      test('prepare runs before the view is decided', () async {
+        var prepared = 0;
+        final t = await build(
+          cursor: 'old',
+          serverTokens: {ext},
+          prepare: () async => prepared++,
+        );
+        await t.coordinator.requestSync();
+        expect(prepared, 1);
+      });
+    });
+
     test('offline sync keeps library and cursor', () async {
       await seedCloudTrack(sync.t1);
       final session = await signedIn();
@@ -957,7 +1436,11 @@ class _PlaylistRemote implements CloudPlaylistRepository {
     final copy = Map.of(items);
     items
       ..clear()
-      ..addAll({for (final id in itemIds) id: copy[id]!});
+      // Items this fake does not hold (external ones) are not tracks.
+      ..addAll({
+        for (final id in itemIds)
+          if (copy.containsKey(id)) id: copy[id]!,
+      });
     return _detail(playlistId);
   }
 
@@ -1080,6 +1563,30 @@ class _Cursors implements SyncCursorStore {
   Future<String?> read() async => value;
   @override
   Future<void> write(String cursor) async => value = cursor;
+}
+
+class _Views implements SyncViewStore {
+  String? value;
+  @override
+  Future<String?> read() async => value;
+  @override
+  Future<void> write(String view) async => value = view;
+}
+
+class _Epochs implements SyncSupportEpochStore {
+  int? value;
+  @override
+  Future<int?> read() async => value;
+  @override
+  Future<void> write(int epoch) async => value = epoch;
+}
+
+class _MutableAccount extends Fake implements CloudAccountRepository {
+  _MutableAccount(this.id);
+  final String Function() id;
+  @override
+  Future<CloudUser> me() async =>
+      CloudUser(id: id(), email: '${id()}@example.com', createdAt: fakeNow);
 }
 
 class _Account extends Fake implements CloudAccountRepository {

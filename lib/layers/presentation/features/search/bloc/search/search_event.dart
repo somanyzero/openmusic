@@ -27,4 +27,10 @@ class SearchExternalEvent extends SearchEvent {
   List<Object> get props => [query, offset];
 }
 
-class ClearSearchEvent extends SearchEvent {}
+class ClearSearchEvent extends SearchEvent {
+  const ClearSearchEvent();
+}
+
+class LoadMoreSearchEvent extends SearchEvent {
+  const LoadMoreSearchEvent();
+}

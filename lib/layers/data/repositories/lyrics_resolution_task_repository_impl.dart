@@ -12,14 +12,19 @@ class LyricsResolutionTaskRepositoryImpl
   final AppDatabase database;
 
   @override
-  Stream<int> watchPendingCount() =>
-      (database.select(database.lyricsResolutionTaskTable)..where(
-            (table) =>
-                table.status.equals(LyricsResolutionTaskStatus.queued.name) |
-                table.status.equals(LyricsResolutionTaskStatus.running.name),
-          ))
-          .watch()
-          .map((rows) => rows.length);
+  Stream<int> watchPendingCount() => database
+      .customSelect(
+        'SELECT COUNT(*) AS c FROM lyrics_resolution_task_table '
+        'WHERE status IN (?, ?)',
+        variables: [
+          Variable<String>(LyricsResolutionTaskStatus.queued.name),
+          Variable<String>(LyricsResolutionTaskStatus.running.name),
+        ],
+        readsFrom: {database.lyricsResolutionTaskTable},
+      )
+      .watchSingle()
+      .map((row) => row.read<int>('c'))
+      .distinct();
 
   @override
   Future<void> enqueue(String trackId) => database.transaction(() async {

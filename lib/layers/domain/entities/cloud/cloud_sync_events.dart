@@ -86,6 +86,106 @@ class CloudPlaylistItemRef {
   final int position;
 }
 
+/// `library.external.upsert` v1 (`sync-ext.v1`): a provider song saved without
+/// OwlSonic audio. Whole entity; replaces the local row of [itemId].
+final class LibraryExternalUpsertSyncEvent extends CloudSyncEvent {
+  const LibraryExternalUpsertSyncEvent({
+    required super.id,
+    required super.entityId,
+    required this.itemId,
+    required this.provider,
+    required this.providerTrackId,
+    required this.title,
+    required this.artistName,
+    required this.albumTitle,
+    required this.durationMs,
+    required this.artworkUrl,
+    required this.favorite,
+    required this.addedAt,
+    required this.updatedAt,
+  });
+  final String itemId;
+  final String provider;
+  final String providerTrackId;
+  final String title;
+  final String? artistName;
+  final String? albumTitle;
+  final int? durationMs;
+  final String? artworkUrl;
+  final bool favorite;
+  final DateTime addedAt;
+  final DateTime updatedAt;
+}
+
+/// `library.external.delete` v1 (`sync-ext.v1`): the item was removed.
+final class LibraryExternalDeleteSyncEvent extends CloudSyncEvent {
+  const LibraryExternalDeleteSyncEvent({
+    required super.id,
+    required super.entityId,
+    required this.itemId,
+    required this.provider,
+    required this.providerTrackId,
+    required this.deletedAt,
+  });
+  final String itemId;
+  final String provider;
+  final String providerTrackId;
+  final DateTime deletedAt;
+}
+
+/// One entry of a typed playlist list: exactly one of [trackId] and
+/// [externalItemId] is set.
+class CloudPlaylistEntryRef {
+  const CloudPlaylistEntryRef({
+    required this.itemId,
+    required this.position,
+    this.trackId,
+    this.externalItemId,
+  }) : assert((trackId == null) != (externalItemId == null));
+  final String itemId;
+  final int position;
+  final String? trackId;
+  final String? externalItemId;
+
+  bool get isExternal => externalItemId != null;
+}
+
+/// `playlist.items` v2 (`sync-ext.v1`): the whole ordered list with typed
+/// refs. Replaces the local list, tracks and external items together.
+final class PlaylistItemsV2SyncEvent extends CloudSyncEvent {
+  const PlaylistItemsV2SyncEvent({
+    required super.id,
+    required super.entityId,
+    required this.playlistId,
+    required this.entries,
+    required this.updatedAt,
+  });
+  final String playlistId;
+  final List<CloudPlaylistEntryRef> entries;
+  final DateTime updatedAt;
+}
+
+/// `history.append` v2 (`sync-ext.v1`) for a play of an EXTERNAL item. A v2
+/// event for a library Track is parsed as the ordinary [HistoryAppendSyncEvent].
+final class ExternalHistoryAppendSyncEvent extends CloudSyncEvent {
+  const ExternalHistoryAppendSyncEvent({
+    required super.id,
+    required super.entityId,
+    required this.eventId,
+    required this.externalItemId,
+    required this.playedAt,
+    required this.listenedMs,
+    required this.playCount,
+    required this.lastPlayedAt,
+  });
+  final String eventId;
+  final String externalItemId;
+  final DateTime playedAt;
+  final int listenedMs;
+  final int playCount;
+  final DateTime lastPlayedAt;
+}
+
 /// Whole ordered item list (snapshot, not a diff).
 final class PlaylistItemsSyncEvent extends CloudSyncEvent {
   const PlaylistItemsSyncEvent({

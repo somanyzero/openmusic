@@ -20,14 +20,19 @@ class MusicAnalysisTaskRepositoryImpl implements MusicAnalysisTaskRepository {
           .map((rows) => rows.map(_toEntity).toList(growable: false));
 
   @override
-  Stream<int> watchPendingCount() =>
-      (database.select(database.musicAnalysisTaskTable)..where(
-            (table) =>
-                table.status.equals(MusicAnalysisTaskStatus.queued.name) |
-                table.status.equals(MusicAnalysisTaskStatus.running.name),
-          ))
-          .watch()
-          .map((rows) => rows.length);
+  Stream<int> watchPendingCount() => database
+      .customSelect(
+        'SELECT COUNT(*) AS c FROM music_analysis_task_table '
+        'WHERE status IN (?, ?)',
+        variables: [
+          Variable<String>(MusicAnalysisTaskStatus.queued.name),
+          Variable<String>(MusicAnalysisTaskStatus.running.name),
+        ],
+        readsFrom: {database.musicAnalysisTaskTable},
+      )
+      .watchSingle()
+      .map((row) => row.read<int>('c'))
+      .distinct();
 
   @override
   Future<List<MusicAnalysisTask>> getAll() async =>

@@ -37,15 +37,19 @@ class Float32VectorCodec {
       );
     }
     final data = ByteData.sublistView(bytes);
-    final vector = List<double>.generate(
-      dimensions,
-      (index) =>
-          data.getFloat32(index * Float32List.bytesPerElement, Endian.little),
-      growable: false,
-    );
-    if (vector.any((value) => !value.isFinite)) {
-      throw const FormatException('Float32 vector contains non-finite values');
+    final vector = Float32List(dimensions);
+    for (var index = 0; index < dimensions; index++) {
+      final value = data.getFloat32(
+        index * Float32List.bytesPerElement,
+        Endian.little,
+      );
+      if (!value.isFinite) {
+        throw const FormatException(
+          'Float32 vector contains non-finite values',
+        );
+      }
+      vector[index] = value;
     }
-    return vector;
+    return vector.asUnmodifiableView();
   }
 }

@@ -67,6 +67,8 @@ class PlayerWaveMoodSettingsUpdated extends PlayerEvent {
   });
 }
 
+final class PlayerWaveMixModeChanged extends PlayerEvent {}
+
 class PlayerWaveStopped extends PlayerEvent {}
 
 class PlayerWaveRetryRequested extends PlayerEvent {}
@@ -74,12 +76,43 @@ class PlayerWaveRetryRequested extends PlayerEvent {}
 @Deprecated('Use PlayerWaveStopped')
 class PlayerMoodWaveStopped extends PlayerEvent {}
 
+/// Removes one queue slot; other slots of the same track stay.
+class PlayerQueueItemRemoved extends PlayerEvent {
+  final String queueItemId;
+  PlayerQueueItemRemoved(this.queueItemId);
+}
+
+/// Moves the slot at [from] so it ends up at index [to].
+class PlayerQueueItemMoved extends PlayerEvent {
+  final int from;
+  final int to;
+  PlayerQueueItemMoved({required this.from, required this.to});
+}
+
+/// Appends tracks as new slots, even if they are already queued.
+class PlayerTracksAppended extends PlayerEvent {
+  final List<Track> tracks;
+  PlayerTracksAppended(this.tracks);
+}
+
+/// Atomically inserts [tracks] right after the currently playing slot (or
+/// starts playback as a new queue when the queue is empty).
+class PlayerTracksQueuedNext extends PlayerEvent {
+  final List<Track> tracks;
+  PlayerTracksQueuedNext(this.tracks);
+}
+
 class PlayerTrackRemoved extends PlayerEvent {
   final String trackId;
   final Completer<void>? completer;
 
   PlayerTrackRemoved(this.trackId, {this.completer});
 }
+
+/// The signed-in account left (sign-out or another account): its private
+/// cloud songs are taken out of the queue; local files and direct provider
+/// songs stay.
+class PlayerAccountLeft extends PlayerEvent {}
 
 class PlayerPlayPauseToggled extends PlayerEvent {}
 
@@ -111,12 +144,14 @@ class PlayerErrorShown extends PlayerEvent {}
 // Внутренние — только от стримов, UI не трогает
 class _PlayerPositionUpdated extends PlayerEvent {
   final Duration position;
-  _PlayerPositionUpdated(this.position);
+  final int? epoch;
+  _PlayerPositionUpdated(this.position, {this.epoch});
 }
 
 class _PlayerDurationUpdated extends PlayerEvent {
   final Duration duration;
-  _PlayerDurationUpdated(this.duration);
+  final int? epoch;
+  _PlayerDurationUpdated(this.duration, {this.epoch});
 }
 
 class _PlayerPlayingUpdated extends PlayerEvent {
@@ -126,12 +161,14 @@ class _PlayerPlayingUpdated extends PlayerEvent {
 
 class _PlayerIndexUpdated extends PlayerEvent {
   final int index;
-  _PlayerIndexUpdated(this.index);
+  final int? epoch;
+  _PlayerIndexUpdated(this.index, {this.epoch});
 }
 
 class _PlayerProcessingUpdated extends PlayerEvent {
   final PlaybackProcessingState state;
-  _PlayerProcessingUpdated(this.state);
+  final int? epoch;
+  _PlayerProcessingUpdated(this.state, {this.epoch});
 }
 
 class _PlayerPlaybackFailed extends PlayerEvent {
@@ -146,4 +183,19 @@ class _PlayerPlaybackFailed extends PlayerEvent {
 class _PlayerSystemCommandReceived extends PlayerEvent {
   final PlaybackCommand command;
   _PlayerSystemCommandReceived(this.command);
+}
+
+/// The account context the active Wave belongs to ended (sign-out, another
+/// account). Handled in order with every other event, on the state as it is.
+class _PlayerWaveScopeEnded extends PlayerEvent {}
+
+class _PlayerTrackRekeyed extends PlayerEvent {
+  final String oldId;
+  final String newId;
+  _PlayerTrackRekeyed({required this.oldId, required this.newId});
+}
+
+class _PlayerExternalTracksDeleted extends PlayerEvent {
+  final Set<String> trackIds;
+  _PlayerExternalTracksDeleted(this.trackIds);
 }

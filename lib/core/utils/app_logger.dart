@@ -63,14 +63,16 @@ class AppLogger {
       name: 'AppLogger',
       level: _developerLevel(level),
     );
-    unawaited(
-      _reporter
-          .addBreadcrumb(
-            operation: operation ?? 'application.${level.name}',
-            level: level,
-          )
-          .catchError((Object _) {}),
-    );
+    if (level.index >= AppLogLevel.warning.index) {
+      unawaited(
+        _reporter
+            .addBreadcrumb(
+              operation: operation ?? 'application.${level.name}',
+              level: level,
+            )
+            .catchError((Object _) {}),
+      );
+    }
   }
 
   static int _developerLevel(AppLogLevel level) => switch (level) {

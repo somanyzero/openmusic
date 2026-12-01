@@ -404,12 +404,14 @@ class AddTrackErrorBody extends StatelessWidget {
   final String? message;
   final VoidCallback onRetry;
   final VoidCallback onCancel;
+  final VoidCallback? onOpenSoundCloud;
 
   const AddTrackErrorBody({
     super.key,
     this.message,
     required this.onRetry,
     required this.onCancel,
+    this.onOpenSoundCloud,
   });
 
   @override
@@ -452,6 +454,15 @@ class AddTrackErrorBody extends StatelessWidget {
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 20),
+          if (onOpenSoundCloud != null) ...[
+            TextButton.icon(
+              key: const ValueKey('open-soundcloud-track'),
+              onPressed: onOpenSoundCloud,
+              icon: const Icon(Icons.open_in_new_rounded),
+              label: Text(context.tr('player.openInSoundCloud')),
+            ),
+            const SizedBox(height: 8),
+          ],
           GestureDetector(
             onTap: onRetry,
             child: Container(

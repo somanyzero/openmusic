@@ -24,6 +24,8 @@ class CloudImportSource {
     this.contentIdentity,
     this.sourceTrackId,
     this.sourceProvider,
+    this.providerTrackId,
+    this.providerDurationMs,
   });
 
   /// Caller identity of the item (e.g. the review row path).
@@ -44,6 +46,8 @@ class CloudImportSource {
   /// Set for audio downloaded from a link (`COMMUNITY_IMPORT`); null for
   /// files the user owns (`LOCAL_UPLOAD`).
   final String? sourceProvider;
+  final String? providerTrackId;
+  final int? providerDurationMs;
 }
 
 /// Uploads tracks to OwlSonic (`POST /v1/tracks`). A 201 is a finished import:
@@ -66,9 +70,11 @@ class CloudImportService {
     void Function()? onLibraryChanged,
     Future<void> Function(Duration)? delay,
     AutoSyncPolicy? policy,
+    bool Function()? keepLocalAudio,
     this.concurrency = 2,
   }) : _session = session,
        _policy = policy,
+       _keepLocalAudio = keepLocalAudio,
        _configured = configured,
        _uploader = uploader,
        _uploads = uploads,
@@ -78,6 +84,7 @@ class CloudImportService {
 
   final AuthSession _session;
   final AutoSyncPolicy? _policy;
+  final bool Function()? _keepLocalAudio;
   final bool _configured;
   final CloudTrackUploadRepository _uploader;
   final CloudUploadStore _uploads;
@@ -86,6 +93,9 @@ class CloudImportService {
   final Future<void> Function(Duration)? _delay;
   final int concurrency;
   CloudImportBatch? _batch;
+  Future<void> _serial = Future.value();
+  int _activeBatches = 0;
+  int _stopEpoch = 0;
 
   /// The backend is configured in this build (regardless of sign-in).
   bool get configured => _configured;
@@ -104,85 +114,165 @@ class CloudImportService {
   static const _unknownArtist = 'Unknown Artist';
 
   /// Stops starting queued uploads; in-flight ones finish.
-  void stop() => _batch?.stop();
+  void stop() {
+    _stopEpoch++;
+    _batch?.stop();
+  }
+
+  Future<T> _enqueue<T>(Future<T> Function() action) {
+    _activeBatches++;
+    final completer = Completer<T>();
+    _serial = _serial.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      } finally {
+        _activeBatches--;
+      }
+    });
+    return completer.future;
+  }
 
   Future<Map<String, CloudUploadItemState>> importAll(
     List<CloudImportSource> sources, {
     void Function(String key, CloudUploadItemState state)? onUpdate,
-  }) async {
+  }) {
     final epoch = _session.epoch;
-    final keyByRecord = <String, String>{};
-    final requests = <CloudUploadRequest>[];
-    for (final source in sources) {
-      final record = await _uploads.createOrReuse(
-        audioPath: source.audioPath,
-        artworkPath: source.artworkPath,
-        sourceTrackId: source.sourceTrackId,
-        contentIdentity: source.contentIdentity,
-        manifestFor: (trackId) => TrackManifest(
-          trackId: trackId,
-          sourceProvider: source.sourceProvider,
-          title: source.title.trim().isEmpty
-              ? p.basenameWithoutExtension(source.audioPath)
-              : source.title,
-          artistName: source.artistName == _unknownArtist
-              ? null
-              : source.artistName,
-          albumTitle: source.albumTitle,
-          year: source.year,
-        ),
-      );
-      keyByRecord[record.id] = source.key;
-      requests.add(record.request);
-    }
-    final result = await _run(requests, keyByRecord, onUpdate, epoch);
-
-    // TRACK_ID_CONFLICT: our generated id is taken; retry once as a new
-    // logical upload (new id and key). Never reuse the old key for it.
-    final conflicted = [
-      for (final entry in result.entries)
-        if (entry.value.failureKind == CloudUploadFailureKind.trackIdConflict)
-          entry.key,
-    ];
-    if (conflicted.isNotEmpty && _session.isCurrent(epoch)) {
-      final retry = <CloudUploadRequest>[];
-      for (final recordId in conflicted) {
-        retry.add((await _uploads.regenerateIdentity(recordId)).request);
+    final stopEpoch = _stopEpoch;
+    return _enqueue(() async {
+      if (!_session.isCurrent(epoch)) {
+        final cancelled = <String, CloudUploadItemState>{};
+        for (final source in sources) {
+          final state = CloudUploadItemState(
+            localId: source.key,
+            phase: CloudUploadPhase.failed,
+            failureKind: CloudUploadFailureKind.cancelled,
+            errorCode: 'session_changed',
+          );
+          cancelled[source.key] = state;
+          onUpdate?.call(source.key, state);
+        }
+        return cancelled;
       }
-      result.addAll(await _run(retry, keyByRecord, onUpdate, epoch));
-    }
-    return {
-      for (final entry in result.entries) keyByRecord[entry.key]!: entry.value,
-    };
+      final keyByRecord = <String, String>{};
+      final requests = <CloudUploadRequest>[];
+      final alreadyDone = <String, CloudUploadItemState>{};
+      for (final source in sources) {
+        final sourceId = source.sourceTrackId;
+        if (sourceId != null) {
+          final existingSucceeded = await _uploads.succeededForSourceTrack(
+            sourceId,
+          );
+          if (existingSucceeded != null) {
+            final doneState = CloudUploadItemState(
+              localId: source.key,
+              phase: CloudUploadPhase.succeeded,
+            );
+            alreadyDone[source.key] = doneState;
+            onUpdate?.call(source.key, doneState);
+            continue;
+          }
+        }
+        final record = await _uploads.createOrReuse(
+          audioPath: source.audioPath,
+          artworkPath: source.artworkPath,
+          sourceTrackId: source.sourceTrackId,
+          contentIdentity: source.contentIdentity,
+          manifestFor: (trackId) => TrackManifest(
+            trackId: trackId,
+            sourceProvider: source.sourceProvider,
+            providerTrackId: source.providerTrackId,
+            providerDurationMs: source.providerDurationMs,
+            title: source.title.trim().isEmpty
+                ? p.basenameWithoutExtension(source.audioPath)
+                : source.title,
+            artistName: source.artistName == _unknownArtist
+                ? null
+                : source.artistName,
+            albumTitle: source.albumTitle,
+            year: source.year,
+          ),
+        );
+        keyByRecord[record.id] = source.key;
+        requests.add(record.request);
+      }
+      if (requests.isEmpty) return alreadyDone;
+      final stoppedWhileQueued = _stopEpoch != stopEpoch;
+      final result = await _run(
+        requests,
+        keyByRecord,
+        onUpdate,
+        epoch,
+        initiallyStopped: stoppedWhileQueued,
+      );
+
+      // TRACK_ID_CONFLICT: our generated id is taken; retry once as a new
+      // logical upload (new id and key). Never reuse the old key for it.
+      final conflicted = [
+        for (final entry in result.entries)
+          if (entry.value.failureKind == CloudUploadFailureKind.trackIdConflict)
+            entry.key,
+      ];
+      if (conflicted.isNotEmpty &&
+          _session.isCurrent(epoch) &&
+          _stopEpoch == stopEpoch) {
+        final retry = <CloudUploadRequest>[];
+        for (final recordId in conflicted) {
+          retry.add((await _uploads.regenerateIdentity(recordId)).request);
+        }
+        result.addAll(
+          await _run(
+            retry,
+            keyByRecord,
+            onUpdate,
+            epoch,
+            initiallyStopped: _stopEpoch != stopEpoch,
+          ),
+        );
+      }
+      return {
+        ...alreadyDone,
+        for (final entry in result.entries)
+          keyByRecord[entry.key]!: entry.value,
+      };
+    });
   }
 
   /// Resumes uploads interrupted by a restart or a retryable failure, with
   /// their persisted track id and Idempotency-Key.
   Future<void> resumePending() async {
-    if (!enabled || _batch != null) return;
+    if (!enabled || _activeBatches > 0 || _batch != null) return;
     final epoch = _session.epoch;
-    final pending = await _uploads.pending();
-    if (pending.isEmpty) return;
-    await _run(
-      [for (final record in pending) record.request],
-      {for (final record in pending) record.id: record.id},
-      null,
-      epoch,
-    );
+    final stopEpoch = _stopEpoch;
+    await _enqueue(() async {
+      if (!enabled || !_session.isCurrent(epoch)) return;
+      final pending = await _uploads.pending();
+      if (pending.isEmpty || !_session.isCurrent(epoch)) return;
+      await _run(
+        [for (final record in pending) record.request],
+        {for (final record in pending) record.id: record.id},
+        null,
+        epoch,
+        initiallyStopped: _stopEpoch != stopEpoch,
+      );
+    });
   }
 
   Future<Map<String, CloudUploadItemState>> _run(
     List<CloudUploadRequest> requests,
     Map<String, String> keyByRecord,
     void Function(String key, CloudUploadItemState state)? onUpdate,
-    int epoch,
-  ) async {
+    int epoch, {
+    bool initiallyStopped = false,
+  }) async {
     final batch = CloudImportBatch(
       uploader: _uploader,
       concurrency: concurrency,
       delay: _delay,
-      onUploaded: (track) => _onUploaded(track, epoch),
+      onRequestUploaded: (request, track) => _onUploaded(request, track, epoch),
     );
+    if (initiallyStopped) batch.stop();
     _batch = batch;
     final subscription = batch.updates.listen((state) {
       onUpdate?.call(keyByRecord[state.localId] ?? state.localId, state);
@@ -218,16 +308,26 @@ class CloudImportService {
     }
   }
 
-  Future<void> _onUploaded(CloudTrack track, int epoch) async {
+  Future<void> _onUploaded(
+    CloudUploadRequest request,
+    CloudTrack track,
+    int epoch,
+  ) async {
     // A result for a session that ended belongs to that account; its next
     // sync brings the track in. Never write it into another account's view.
     if (!_session.isCurrent(epoch)) return;
-    final record = await _uploads.byTrackId(track.id);
+    final record =
+        await _uploads.get(request.localId) ??
+        await _uploads.byTrackId(track.id);
     if (record == null) return;
     try {
       final source = record.sourceTrackId;
       if (source != null) {
-        await _local.adoptMigratedTrack(localTrackId: source, uploaded: track);
+        await _local.adoptMigratedTrack(
+          localTrackId: source,
+          uploaded: track,
+          keepLocalAudio: _keepLocalAudio?.call() ?? true,
+        );
       } else {
         await _local.insertUploadedTrack(
           track,
@@ -236,7 +336,7 @@ class CloudImportService {
           contentIdentity: record.contentIdentity,
         );
       }
-      await _uploads.markSucceeded(record.id);
+      await _uploads.markSucceeded(record.id, cloudTrackId: track.id);
     } catch (error, stackTrace) {
       // The upload itself succeeded; the next sync brings the track in.
       await AppLogger.captureException(
@@ -250,7 +350,7 @@ class CloudImportService {
         error: error,
         stackTrace: stackTrace,
       );
-      await _uploads.markSucceeded(record.id);
+      await _uploads.markSucceeded(record.id, cloudTrackId: track.id);
     }
     _onLibraryChanged?.call();
   }

@@ -1,0 +1,45 @@
+{
+  "chart": null,
+  "id": "shared_new",
+  "items": [
+    {
+      "artists": [
+        "a"
+      ],
+      "availability": "shared_ready",
+      "chart": null,
+      "duration_ms": null,
+      "has_artwork": false,
+      "item_ref": {
+        "id": "<uuid-6>",
+        "kind": "shared_asset"
+      },
+      "provider_hint": {
+        "provider": "fixture",
+        "provider_track_id": "fx-home-1"
+      },
+      "reason": null,
+      "title": "t"
+    },
+    {
+      "artists": [
+        "a"
+      ],
+      "availability": "shared_ready",
+      "chart": null,
+      "duration_ms": null,
+      "has_artwork": false,
+      "item_ref": {
+        "id": "<uuid-7>",
+        "kind": "shared_asset"
+      },
+      "provider_hint": {
+        "provider": "fixture",
+        "provider_track_id": "fx-home-2"
+      },
+      "reason": null,
+      "title": "t"
+    }
+  ],
+  "next_cursor": "<cursor>"
+}

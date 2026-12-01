@@ -15,6 +15,8 @@ import 'package:owlsonic/layers/domain/repositories/mood_map_repository.dart';
 import 'package:owlsonic/layers/presentation/features/mood_map/bloc/mood_map/mood_map_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/mood_map/ui/mood_map_page.dart';
 
+import 'support/ux_harness.dart';
+
 void main() {
   const preferencesChannel = MethodChannel(
     'plugins.flutter.io/shared_preferences',
@@ -82,6 +84,7 @@ void main() {
         EasyLocalization(
           supportedLocales: const [Locale('en'), Locale('ru')],
           path: 'assets/translations',
+          assetLoader: const DiskAssetLoader(),
           fallbackLocale: const Locale('en'),
           startLocale: const Locale('en'),
           child: Builder(

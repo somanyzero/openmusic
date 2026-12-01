@@ -25,6 +25,7 @@ class CloudImportBatch {
     this.maxAttempts = 5,
     this.initialBackoff = const Duration(seconds: 2),
     this.onUploaded,
+    this.onRequestUploaded,
     Future<void> Function(Duration)? delay,
   }) : assert(concurrency > 0 && maxAttempts > 0),
        _uploader = uploader,
@@ -38,6 +39,8 @@ class CloudImportBatch {
   /// Invoked after each successful upload, e.g. to refresh the cloud library.
   /// ML analysis is asynchronous on the backend; success does not wait for it.
   final FutureOr<void> Function(CloudTrack track)? onUploaded;
+  final FutureOr<void> Function(CloudUploadRequest request, CloudTrack track)?
+  onRequestUploaded;
   final Future<void> Function(Duration) _delay;
 
   final _states = <String, CloudUploadItemState>{};
@@ -127,6 +130,7 @@ class CloudImportBatch {
           ),
         );
         await onUploaded?.call(track);
+        await onRequestUploaded?.call(request, track);
         return;
       } on OwlSonicApiException catch (error) {
         final canRetry =

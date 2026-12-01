@@ -1,0 +1,14 @@
+{
+  "items": [
+    {
+      "available": true,
+      "provider": "fixture",
+      "provider_track_id": "fx-available"
+    },
+    {
+      "available": false,
+      "provider": "fixture",
+      "provider_track_id": "fx-unknown"
+    }
+  ]
+}

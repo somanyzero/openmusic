@@ -4,6 +4,8 @@ import 'package:bloc/bloc.dart';
 import 'package:equatable/equatable.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
+import 'package:owlsonic/layers/domain/entities/track_like_level.dart';
+import 'package:owlsonic/layers/domain/repositories/track_preference_repository.dart';
 import 'package:owlsonic/layers/domain/usecases/add_track_use_case.dart';
 import 'package:owlsonic/layers/domain/usecases/get_tracks_use_case.dart';
 import 'package:owlsonic/layers/domain/usecases/remove_track_use_case.dart';
@@ -20,7 +22,10 @@ class TrackBloc extends Bloc<TrackEvent, TrackState> {
   final SearchUseCase searchUseCase;
   final RemoveTrackUseCase removeTrackUseCase;
   final UpdateTrackUseCase updateTrackUseCase;
+  final TrackPreferenceRepository? preferenceRepository;
   StreamSubscription<void>? _trackChangesSubscription;
+  Timer? _changesDebounce;
+  int _loadGeneration = 0;
 
   TrackBloc({
     required this.getTracksUseCase,
@@ -29,10 +34,12 @@ class TrackBloc extends Bloc<TrackEvent, TrackState> {
     required this.removeTrackUseCase,
     required this.updateTrackUseCase,
     required Stream<void> trackChangesStream,
+    this.preferenceRepository,
   }) : super(TrackInitial()) {
     on<LoadTracksEvent>(_onLoadTracks);
     on<RemoveTrackEvent>(_onRemoveTrack);
     on<UpdateTrackEvent>(_onUpdateTrack);
+    on<SetTrackLikeLevelEvent>(_onSetLikeLevel);
     on<_TrackStreamErrored>((e, emit) {
       emit(
         TrackError(
@@ -47,20 +54,25 @@ class TrackBloc extends Bloc<TrackEvent, TrackState> {
 
     _trackChangesSubscription = trackChangesStream.listen(
       (e) {
-        add(LoadTracksEvent());
+        if (isClosed) return;
+        _changesDebounce?.cancel();
+        _changesDebounce = Timer(const Duration(milliseconds: 750), () {
+          if (!isClosed) add(LoadTracksEvent());
+        });
       },
       onError: (error, stackTrace) {
         AppLogger.log(
           '[TrackBloc] Stream error: $error, stackTrace: $stackTrace',
         );
-        add(_TrackStreamErrored(error, stackTrace));
+        if (!isClosed) add(_TrackStreamErrored(error, stackTrace));
       },
     );
   }
 
   @override
-  Future<void> close() {
-    _trackChangesSubscription?.cancel();
+  Future<void> close() async {
+    _changesDebounce?.cancel();
+    await _trackChangesSubscription?.cancel();
     return super.close();
   }
 
@@ -68,15 +80,18 @@ class TrackBloc extends Bloc<TrackEvent, TrackState> {
     LoadTracksEvent event,
     Emitter<TrackState> emit,
   ) async {
+    final generation = ++_loadGeneration;
     final stopwatch = Stopwatch()..start();
     final previous = state;
     if (previous is! TrackLoaded) emit(TrackLoading());
 
     try {
       final tracks = await getTracksUseCase();
+      if (generation != _loadGeneration) return;
 
       emit(TrackLoaded(tracks));
     } catch (e, stackTrace) {
+      if (generation != _loadGeneration) return;
       if (previous is TrackLoaded) {
         AppLogger.log(
           '[TrackBloc] Refresh failed: $e, stackTrace: $stackTrace',
@@ -150,14 +165,54 @@ class TrackBloc extends Bloc<TrackEvent, TrackState> {
     UpdateTrackEvent event,
     Emitter<TrackState> emit,
   ) async {
+    final current = state;
     try {
       await updateTrackUseCase(event.track);
     } catch (e, stackTrace) {
+      await AppLogger.log(
+        '[TrackBloc] Update failed for ${event.track.id}: '
+        '$e, stackTrace: $stackTrace',
+      );
+      if (current is! TrackLoaded) {
+        emit(
+          TrackError(
+            UiError.fromException(e, stackTrace, operation: 'tracks.update'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _onSetLikeLevel(
+    SetTrackLikeLevelEvent event,
+    Emitter<TrackState> emit,
+  ) async {
+    final repo = preferenceRepository;
+    if (repo == null) return;
+    final previous = state;
+    if (previous is TrackLoaded) {
       emit(
-        TrackError(
-          UiError.fromException(e, stackTrace, operation: 'tracks.update'),
+        TrackLoaded(
+          previous.tracks
+              .map(
+                (t) => t.id == event.trackId
+                    ? t.copyWith(likeLevel: event.level)
+                    : t,
+              )
+              .toList(growable: false),
         ),
       );
+    }
+    try {
+      await repo.setLikeLevel(event.trackId, event.level);
+    } catch (e, stackTrace) {
+      await AppLogger.log(
+        '[TrackBloc] Set like level failed for ${event.trackId}: '
+        '$e, stackTrace: $stackTrace',
+      );
+      if (previous is TrackLoaded) {
+        emit(previous);
+      }
     }
   }
 }

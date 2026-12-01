@@ -59,14 +59,26 @@ void main() {
     expect(result.disposition, isNot(LyricsMatchDisposition.accepted));
   });
 
-  test('marks close competing high-confidence results as ambiguous', () {
+  test('accepts duplicate releases of the same song by picking closest duration', () {
     final result = matcher.match(_request(), [
       _candidate(sourceId: 'one', duration: const Duration(seconds: 201)),
       _candidate(sourceId: 'two', duration: const Duration(seconds: 202)),
     ]);
 
-    expect(result.disposition, LyricsMatchDisposition.ambiguous);
-    expect(result.candidate, isNotNull);
+    expect(result.disposition, LyricsMatchDisposition.accepted);
+    expect(result.candidate?.sourceId, 'one');
+  });
+
+  test('strips multi-artist prefix when known artist is part of the credit', () {
+    final search = matcher.buildSearchCandidate(
+      _request(
+        title: 'BUSHIDO ZHO & Big Baby Tape — PUSH THE TEMPO',
+        artists: const ['Big Baby Tape'],
+      ),
+    );
+
+    expect(search.artist, 'Big Baby Tape');
+    expect(search.title, 'PUSH THE TEMPO');
   });
 }
 
@@ -82,10 +94,12 @@ LyricsRequest _request({
 
 LyricsTrackCandidate _candidate({
   String sourceId = 'remote-1',
+  String title = 'Song Name',
+  String artist = 'Artist',
   Duration duration = const Duration(seconds: 200),
 }) => LyricsTrackCandidate(
   sourceId: sourceId,
-  title: 'Song Name',
-  artist: 'Artist',
+  title: title,
+  artist: artist,
   duration: duration,
 );

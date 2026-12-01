@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "INVALID_WAVE_CURSOR",
+    "message": "Invalid cursor",
+    "request_id": "<uuid-10>",
+    "retryable": false
+  }
+}

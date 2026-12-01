@@ -1,14 +1,19 @@
+import 'package:owlsonic/layers/domain/entities/shared_playable.dart';
+import 'package:owlsonic/layers/presentation/features/player/ui/widgets/player_lyrics_view.dart';
+import 'package:owlsonic/layers/presentation/shared/playback/shared_save_button.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:go_router/go_router.dart';
 import 'package:owlsonic/core/app_router/app_router_names.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/artist.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
 import 'package:owlsonic/layers/domain/repositories/audio_player_port.dart';
+import 'package:owlsonic/layers/presentation/features/artist_catalog/bloc/artist_catalog_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/cached_image.dart';
 import 'package:owlsonic/layers/presentation/features/player/ui/widgets/progress_line.dart';
@@ -27,6 +32,7 @@ class PlayerScreen extends StatelessWidget {
           prev.isPlaying != curr.isPlaying ||
           prev.loopMode != curr.loopMode ||
           prev.isShuffleEnabled != curr.isShuffleEnabled ||
+          prev.shuffleIndices != curr.shuffleIndices ||
           prev.queue != curr.queue ||
           prev.currentIndex != curr.currentIndex,
       builder: (context, state) {
@@ -43,82 +49,125 @@ class PlayerScreen extends StatelessWidget {
   }
 }
 
-class _DesktopPlayerBody extends StatelessWidget {
+class _DesktopPlayerBody extends StatefulWidget {
   const _DesktopPlayerBody({required this.state, required this.track});
   final PlayerState state;
   final Track track;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(32),
-    child: LayoutBuilder(
-      builder: (context, constraints) {
-        final artworkSize = (constraints.maxWidth * .42)
-            .clamp(160.0, 360.0)
-            .clamp(0.0, constraints.maxHeight);
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _Artwork(
-              track: track,
-              size: artworkSize,
-              isLoading: state.isLoading,
-            ),
-            const SizedBox(width: 36),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(child: _TrackMeta(track: track)),
-                      _MoreBtn(track: track),
-                    ],
-                  ),
-                  const SizedBox(height: 36),
-                  const _SeekBar(),
-                  const SizedBox(height: 24),
-                  _ControlsRow(state: state),
-                  const SizedBox(height: 28),
-                  Text(
-                    context.tr('player.upNext').toUpperCase(),
-                    style: AppText.label,
-                  ),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: state.queue.length,
-                      itemBuilder: (context, index) {
-                        final next = state.queue[index];
-                        return ListTile(
-                          dense: true,
-                          selected: index == state.currentIndex,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(
-                            next.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            next.artists.map((a) => a.name).join(', '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: () => context.read<PlayerBloc>().add(
-                            PlayerTrackSelected(index: index),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ],
+  State<_DesktopPlayerBody> createState() => _DesktopPlayerBodyState();
+}
+
+class _DesktopPlayerBodyState extends State<_DesktopPlayerBody> {
+  bool _showLyrics = false;
+
+  List<({Track track, int originalIndex})> _orderedItems(PlayerState state) {
+    final shuffle = state.shuffleIndices;
+    final indices =
+        state.isShuffleEnabled &&
+            shuffle != null &&
+            shuffle.length == state.queue.length
+        ? shuffle
+        : List.generate(state.queue.length, (i) => i);
+    return [for (final i in indices) (track: state.queue[i], originalIndex: i)];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    final track = widget.track;
+    final ordered = _orderedItems(state);
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final artworkSize = (constraints.maxWidth * .42)
+              .clamp(160.0, 360.0)
+              .clamp(0.0, constraints.maxHeight);
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _Artwork(
+                track: track,
+                size: artworkSize,
+                isLoading: state.isLoading,
               ),
-            ),
-          ],
-        );
-      },
-    ),
-  );
+              const SizedBox(width: 36),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: _TrackMeta(track: track)),
+                        _MoreBtn(track: track),
+                      ],
+                    ),
+                    const SizedBox(height: 36),
+                    const _SeekBar(),
+                    const SizedBox(height: 24),
+                    _ControlsRow(state: state),
+                    const SizedBox(height: 24),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        ChoiceChip(
+                          key: const ValueKey('player-tab-queue'),
+                          label: Text(context.tr('player.upNext')),
+                          selected: !_showLyrics,
+                          onSelected: (_) =>
+                              setState(() => _showLyrics = false),
+                        ),
+                        ChoiceChip(
+                          key: const ValueKey('player-tab-lyrics'),
+                          label: Text(context.tr('lyrics.title')),
+                          selected: _showLyrics,
+                          onSelected: (_) => setState(() => _showLyrics = true),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: _showLyrics
+                          ? const PlayerLyricsPane()
+                          : ListView.builder(
+                              itemCount: ordered.length,
+                              itemBuilder: (context, index) {
+                                final item = ordered[index];
+                                final next = item.track;
+                                return ListTile(
+                                  dense: true,
+                                  selected:
+                                      item.originalIndex == state.currentIndex,
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    next.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  subtitle: Text(
+                                    next.artists.map((a) => a.name).join(', '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  onTap: () => context.read<PlayerBloc>().add(
+                                    PlayerTrackSelected(
+                                      index: item.originalIndex,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _EmptyState extends StatelessWidget {
@@ -181,11 +230,14 @@ class _PlayerBody extends StatelessWidget {
         ),
         const SizedBox(height: 20),
 
-        _QueueButton(
-          queue: state.queue,
-          currentIndex: state.currentIndex,
-          shuffleEnabled: state.isShuffleEnabled,
-          shuffleIndices: state.shuffleIndices,
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            _QueueButton(hasQueue: state.queue.isNotEmpty),
+            const _LyricsButton(),
+          ],
         ),
         const SizedBox(height: 16),
       ],
@@ -307,19 +359,32 @@ class _TrackMeta extends StatelessWidget {
           const SizedBox(height: 4),
           PlayerArtistLinks(
             artists: track.artists,
-            onArtistTap: (artist) => _openArtist(context, artist.id),
+            onArtistTap: (artist) => _openArtist(context, artist, track),
           ),
         ],
+        // A shared song can be saved without being downloaded.
+        if (track.sharedAssetRef case final asset?)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SharedSaveButton(assetId: asset.assetId),
+          ),
       ],
     );
   }
 
-  void _openArtist(BuildContext context, String artistId) {
+  void _openArtist(BuildContext context, Artist artist, Track track) {
     final router = GoRouter.of(context);
     final navigator = Navigator.of(context);
     if (navigator.canPop()) navigator.pop();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      router.pushNamed(AppRouterNames.artist, pathParameters: {'id': artistId});
+      router.pushNamed(
+        AppRouterNames.artistCatalog,
+        queryParameters: {'artist': artist.name, 'seed': track.id},
+        extra: ArtistCatalogRouteArgs(
+          artistName: artist.name,
+          seedTrack: track,
+        ),
+      );
     });
   }
 }
@@ -374,10 +439,11 @@ class _SeekBar extends StatelessWidget {
       builder: (context, state) => Column(
         children: [
           ProgressLine(
-            progress: state.progress,
+            progress: state.progress.clamp(0.0, 1.0),
             onSeek: (value) {
+              final clamped = value.clamp(0.0, 1.0);
               final pos = Duration(
-                milliseconds: (state.duration.inMilliseconds * value).round(),
+                milliseconds: (state.duration.inMilliseconds * clamped).round(),
               );
               context.read<PlayerBloc>().add(PlayerSeeked(pos));
             },
@@ -562,25 +628,18 @@ class _MoreBtn extends StatelessWidget {
 }
 
 class _QueueButton extends StatelessWidget {
-  final List<Track> queue;
-  final int currentIndex;
-  final bool shuffleEnabled;
-  final List<int>? shuffleIndices;
+  final bool hasQueue;
 
-  const _QueueButton({
-    required this.queue,
-    required this.currentIndex,
-    required this.shuffleEnabled,
-    required this.shuffleIndices,
-  });
+  const _QueueButton({required this.hasQueue});
 
   @override
   Widget build(BuildContext context) {
-    if (queue.isEmpty) return const SizedBox.shrink();
+    if (!hasQueue) return const SizedBox.shrink();
     return Semantics(
       button: true,
       label: context.tr('player.queue'),
       child: OutlinedButton.icon(
+        key: const ValueKey('player-open-queue'),
         onPressed: () => _showQueue(context),
         icon: const OwlSonicGlyph(
           type: OwlSonicGlyphType.queue,
@@ -602,21 +661,45 @@ class _QueueButton extends StatelessWidget {
 
   void _showQueue(BuildContext context) {
     final bloc = context.read<PlayerBloc>();
-    showModalBottomSheet(
-      context: context,
-      useRootNavigator: true,
-      isScrollControlled: true,
-      backgroundColor: AppColors.sheetSurface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
-      ),
+    AdaptivePresentation.showSurface<void>(
+      context,
+      maxWidth: 520,
+      maxHeight: 660,
       builder: (ctx) => BlocProvider.value(
         value: bloc,
-        child: _QueueSheet(
-          queue: queue,
-          currentIndex: currentIndex,
-          shuffleEnabled: shuffleEnabled,
-          shuffleIndices: shuffleIndices,
+        child: const Material(
+          color: AppColors.sheetSurface,
+          child: _QueueSheet(),
+        ),
+      ),
+    );
+  }
+}
+
+class _LyricsButton extends StatelessWidget {
+  const _LyricsButton();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: context.tr('lyrics.title'),
+      child: OutlinedButton.icon(
+        key: const ValueKey('player-open-lyrics'),
+        onPressed: () => showPlayerLyricsSheet(context),
+        icon: const Icon(
+          Icons.lyrics_outlined,
+          size: 16,
+          color: AppColors.textSub,
+        ),
+        label: Text(
+          context.tr('lyrics.title').toUpperCase(),
+          style: AppText.label,
+        ),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: AppColors.textSub,
+          side: const BorderSide(color: AppColors.borderAct),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         ),
       ),
     );
@@ -624,101 +707,114 @@ class _QueueButton extends StatelessWidget {
 }
 
 class _QueueSheet extends StatelessWidget {
-  final List<Track> queue;
-  final int currentIndex;
-  final bool shuffleEnabled;
-  final List<int>? shuffleIndices;
+  const _QueueSheet();
 
-  const _QueueSheet({
-    required this.queue,
-    required this.currentIndex,
-    required this.shuffleEnabled,
-    required this.shuffleIndices,
-  });
-
-  List<({Track track, int originalIndex})> _orderedItems() {
+  List<({Track track, int originalIndex})> _orderedItems(PlayerState state) {
+    final queue = state.queue;
+    final shuffleIndices = state.shuffleIndices;
     final indices =
-        shuffleEnabled &&
+        state.isShuffleEnabled &&
             shuffleIndices != null &&
-            shuffleIndices!.length == queue.length
-        ? shuffleIndices!
+            shuffleIndices.length == queue.length
+        ? shuffleIndices
         : List.generate(queue.length, (i) => i);
     return [for (final i in indices) (track: queue[i], originalIndex: i)];
   }
 
-  int _currentDisplayIndex(List<({Track track, int originalIndex})> items) {
+  int _currentDisplayIndex(
+    List<({Track track, int originalIndex})> items,
+    int currentIndex,
+  ) {
     return items.indexWhere((e) => e.originalIndex == currentIndex);
   }
 
   @override
   Widget build(BuildContext context) {
-    final items = _orderedItems();
-    final currentDisplayIdx = _currentDisplayIndex(items);
     final screenHeight = MediaQuery.sizeOf(context).height;
     final bottomPad = MediaQuery.paddingOf(context).bottom;
+    final desktop = AppLayout.isDesktopPlatform;
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: screenHeight * 0.65),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 12),
-          const _DragHandle(),
-          const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.screenH),
-            child: Row(
-              children: [
-                Text(
-                  context.tr('player.upNext').toUpperCase(),
-                  style: AppText.label,
-                ),
-                if (shuffleEnabled) ...[
-                  const SizedBox(width: 6),
-                  const Icon(
-                    Icons.shuffle_rounded,
-                    color: AppColors.muted,
-                    size: 11,
-                  ),
-                ],
-                const Spacer(),
-                Text(
-                  context.tr(
-                    'common.trackCount',
-                    namedArgs: {'count': queue.length.toString()},
-                  ),
-                  style: AppText.bodyXS,
-                ),
+    return BlocBuilder<PlayerBloc, PlayerState>(
+      buildWhen: (prev, curr) =>
+          prev.queue != curr.queue ||
+          prev.currentIndex != curr.currentIndex ||
+          prev.isShuffleEnabled != curr.isShuffleEnabled ||
+          prev.shuffleIndices != curr.shuffleIndices,
+      builder: (context, state) {
+        final items = _orderedItems(state);
+        final currentDisplayIdx = _currentDisplayIndex(
+          items,
+          state.currentIndex,
+        );
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: screenHeight * 0.65),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!desktop) ...[
+                const SizedBox(height: 12),
+                const _DragHandle(),
               ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          Flexible(
-            child: ListView.builder(
-              padding: EdgeInsets.fromLTRB(
-                AppSpacing.l,
-                4,
-                AppSpacing.l,
-                bottomPad + 16,
+              SizedBox(height: desktop ? 20 : 16),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.screenH,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      context.tr('player.upNext').toUpperCase(),
+                      style: AppText.label,
+                    ),
+                    if (state.isShuffleEnabled) ...[
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.shuffle_rounded,
+                        color: AppColors.muted,
+                        size: 11,
+                      ),
+                    ],
+                    const Spacer(),
+                    Text(
+                      context.tr(
+                        'common.trackCount',
+                        namedArgs: {'count': state.queue.length.toString()},
+                      ),
+                      style: AppText.bodyXS,
+                    ),
+                  ],
+                ),
               ),
-              itemCount: items.length,
-              itemBuilder: (ctx, i) {
-                final item = items[i];
-                return _QueueItem(
-                  track: item.track,
-                  isCurrent: i == currentDisplayIdx,
-                  onTap: () {
-                    ctx.read<PlayerBloc>().add(
-                      PlayerTrackSelected(index: item.originalIndex),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView.builder(
+                  padding: EdgeInsets.fromLTRB(
+                    AppSpacing.l,
+                    4,
+                    AppSpacing.l,
+                    bottomPad + 16,
+                  ),
+                  itemCount: items.length,
+                  itemBuilder: (ctx, i) {
+                    final item = items[i];
+                    return _QueueItem(
+                      track: item.track,
+                      isCurrent: i == currentDisplayIdx,
+                      onTap: () {
+                        ctx.read<PlayerBloc>().add(
+                          PlayerTrackSelected(index: item.originalIndex),
+                        );
+                        Navigator.of(ctx).pop();
+                      },
                     );
-                    Navigator.of(ctx).pop();
                   },
-                );
-              },
-            ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

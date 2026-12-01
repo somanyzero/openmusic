@@ -1,6 +1,13 @@
 import 'package:equatable/equatable.dart';
 
-enum LyricsSource { embedded, sidecarLrc, lrclib }
+enum LyricsSource {
+  embedded,
+  sidecarLrc,
+  cloudCache,
+  lrclib,
+  netease,
+  lyricsOvh,
+}
 
 class TrackLyrics extends Equatable {
   factory TrackLyrics({

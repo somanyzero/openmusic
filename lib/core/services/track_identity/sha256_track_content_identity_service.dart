@@ -12,7 +12,11 @@ class Sha256TrackContentIdentityService implements TrackContentIdentityService {
   @override
   Future<String?> createFor(TrackPreview preview) => switch (preview.source) {
     SourceType.localFile => forLocalFile(preview.originalUrl),
-    SourceType.soundcloud => Future.value(forSoundCloudTrack(preview.id)),
+    SourceType.soundcloud => Future.value(
+      preview.media?.type == SourceType.youtube
+          ? 'youtube:${preview.media!.id}'
+          : forSoundCloudTrack(preview.id),
+    ),
     SourceType.youtube => Future.value('youtube:${preview.id}'),
     SourceType.owlsonic => Future.value('owlsonic:${preview.id}'),
     SourceType.spotify => Future.value(switch (preview.media?.type) {

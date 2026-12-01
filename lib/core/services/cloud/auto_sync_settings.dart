@@ -109,3 +109,59 @@ class AutoSyncPolicy {
     return _network.isUnmetered();
   }
 }
+
+/// Whether an account on this device has approved uploading pre-existing local
+/// music and local-only playlists to OwlSonic.
+enum LocalLibrarySyncDecision {
+  undecided,
+  allowed,
+  declined;
+
+  static LocalLibrarySyncDecision parse(String? value) => switch (value) {
+    'allowed' => allowed,
+    'declined' => declined,
+    _ => undecided,
+  };
+}
+
+/// Per-account consent store for automatic local library migration and
+/// local-only playlist promotion.
+class LocalLibrarySyncConsentStore {
+  LocalLibrarySyncConsentStore({SharedPreferences? prefs}) : _prefs = prefs;
+
+  static const keyPrefix = 'owlsonic.local_library_sync_consent.v1.';
+  static String keyFor(String accountId) => '$keyPrefix$accountId';
+
+  final SharedPreferences? _prefs;
+  final Map<String, LocalLibrarySyncDecision> _memory =
+      <String, LocalLibrarySyncDecision>{};
+
+  /// Incremented whenever any account's consent decision changes.
+  final changes = ValueNotifier<int>(0);
+
+  LocalLibrarySyncDecision decisionFor(String accountId) {
+    final cached = _memory[accountId];
+    if (cached != null) return cached;
+    final raw = _prefs?.getString(keyFor(accountId));
+    final parsed = LocalLibrarySyncDecision.parse(raw);
+    if (raw != null) _memory[accountId] = parsed;
+    return parsed;
+  }
+
+  Future<void> setDecision(
+    String accountId,
+    LocalLibrarySyncDecision decision,
+  ) async {
+    final previous = decisionFor(accountId);
+    if (decision == LocalLibrarySyncDecision.undecided) {
+      _memory.remove(accountId);
+      await _prefs?.remove(keyFor(accountId));
+    } else {
+      _memory[accountId] = decision;
+      await _prefs?.setString(keyFor(accountId), decision.name);
+    }
+    if (previous != decision) {
+      changes.value++;
+    }
+  }
+}

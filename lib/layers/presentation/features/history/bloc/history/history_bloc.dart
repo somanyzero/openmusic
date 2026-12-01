@@ -31,6 +31,7 @@ class HistoryBloc extends Bloc<HistoryEvent, HistoryState> {
   }
 
   StreamSubscription<void>? _changes;
+  int _requestedLimit = 20;
 
   @override
   Future<void> close() async {
@@ -42,10 +43,11 @@ class HistoryBloc extends Bloc<HistoryEvent, HistoryState> {
     LoadHistoryEvent event,
     Emitter<HistoryState> emit,
   ) async {
+    _requestedLimit = event.limit > 0 ? event.limit : 20;
     emit(const HistoryLoading());
     try {
       final historyTracks = await _getHistoryUseCase.execute(
-        limit: event.limit,
+        limit: _requestedLimit,
       );
 
       emit(
@@ -67,7 +69,10 @@ class HistoryBloc extends Bloc<HistoryEvent, HistoryState> {
     RefreshHistoryEvent event,
     Emitter<HistoryState> emit,
   ) async {
-    final limit = state is HistoryLoaded ? (state as HistoryLoaded).count : 20;
+    final loadedCount = state is HistoryLoaded
+        ? (state as HistoryLoaded).count
+        : 0;
+    final limit = loadedCount > _requestedLimit ? loadedCount : _requestedLimit;
     if (!event.quiet) emit(const HistoryLoading());
     try {
       final historyTracks = await _getHistoryUseCase.execute(limit: limit);

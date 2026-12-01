@@ -64,6 +64,7 @@ Future<void> pumpApp(
   Size size = const Size(420, 900),
   Locale locale = const Locale('en'),
   bool settle = true,
+  ThemeData? theme,
 }) async {
   assert((home == null) != (router == null));
   tester.view.devicePixelRatio = 1;
@@ -82,14 +83,14 @@ Future<void> pumpApp(
         Builder(
           builder: (context) => router != null
               ? MaterialApp.router(
-                  theme: AppTheme.dark,
+                  theme: theme ?? AppTheme.dark,
                   localizationsDelegates: context.localizationDelegates,
                   supportedLocales: context.supportedLocales,
                   locale: context.locale,
                   routerConfig: router,
                 )
               : MaterialApp(
-                  theme: AppTheme.dark,
+                  theme: theme ?? AppTheme.dark,
                   localizationsDelegates: context.localizationDelegates,
                   supportedLocales: context.supportedLocales,
                   locale: context.locale,

@@ -12,16 +12,22 @@ part 'playlist_state.dart';
 
 class PlaylistBloc extends Bloc<PlaylistEvent, PlaylistState> {
   final CreatePlaylistUseCase createPlaylistUseCase;
+  final Duration _throttleWindow;
 
   StreamSubscription<List<PlaylistSummary>>? _changesSubscription;
+  Timer? _throttleTimer;
+  List<PlaylistSummary>? _pendingSnapshot;
+
   PlaylistBloc({
     required this.createPlaylistUseCase,
     required Stream<List<PlaylistSummary>> playlistChangesStream,
-  }) : super(PlaylistLoading()) {
+    Duration throttleWindow = const Duration(milliseconds: 600),
+  }) : _throttleWindow = throttleWindow,
+       super(PlaylistLoading()) {
     on<PlaylistEvent>(_onEvent, transformer: _sequential());
 
     _changesSubscription = playlistChangesStream.listen(
-      (playlists) => add(_PlaylistSnapshotReceived(playlists)),
+      _onSnapshot,
       onError: (error, stackTrace) {
         AppLogger.warning(
           'Stream error: $error, stackTrace: $stackTrace',
@@ -32,8 +38,29 @@ class PlaylistBloc extends Bloc<PlaylistEvent, PlaylistState> {
     );
   }
 
+  void _onSnapshot(List<PlaylistSummary> playlists) {
+    if (isClosed) return;
+    if (_throttleTimer == null) {
+      add(_PlaylistSnapshotReceived(playlists));
+      _throttleTimer = Timer(_throttleWindow, _flushPendingSnapshot);
+    } else {
+      _pendingSnapshot = playlists;
+    }
+  }
+
+  void _flushPendingSnapshot() {
+    _throttleTimer = null;
+    final pending = _pendingSnapshot;
+    _pendingSnapshot = null;
+    if (pending != null && !isClosed) {
+      add(_PlaylistSnapshotReceived(pending));
+      _throttleTimer = Timer(_throttleWindow, _flushPendingSnapshot);
+    }
+  }
+
   @override
   Future<void> close() async {
+    _throttleTimer?.cancel();
     await _changesSubscription?.cancel();
     return super.close();
   }

@@ -2,17 +2,30 @@ import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:owlsonic/core/di/di.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/playlist.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
+import 'package:owlsonic/layers/domain/repositories/owlsonic2_ports.dart';
 import 'package:owlsonic/layers/domain/usecases/add_track_to_playlist_use_case.dart';
+import 'package:owlsonic/layers/presentation/features/library/ui/external_library_section.dart'
+    show externalFailureKey;
 import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist/playlist_bloc.dart';
+import 'package:owlsonic/layers/presentation/shared/models/ui_error.dart';
+import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/cached_image.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/snackbars/custom_snack_bar.dart';
 
 Future<void> showAddToPlaylistSheet(BuildContext context, Track track) =>
     showAddTracksToPlaylistSheet(context, [track]);
+
+/// Adds a saved song (a Library entry without audio) to the playlist the user
+/// picks. Only cloud playlists can hold one.
+Future<void> showAddExternalToPlaylistSheet(
+  BuildContext context,
+  String externalItemId,
+) => _showSheet(context, externalItemId: externalItemId);
 
 /// Adds every track in [tracks] to the playlist the user picks; tracks already
 /// in it are skipped by the repository.
@@ -21,27 +34,36 @@ Future<void> showAddTracksToPlaylistSheet(
   List<Track> tracks,
 ) async {
   if (tracks.isEmpty) return;
-  if (AppLayout.isDesktopPlatform) {
-    return showDialog<void>(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: AppColors.surface,
-        child: SizedBox(width: 440, child: _AddToPlaylistSheet(tracks: tracks)),
-      ),
-    );
-  }
-  return showModalBottomSheet(
-    context: context,
-    backgroundColor: Colors.transparent,
-    useRootNavigator: true,
-    isScrollControlled: true,
-    builder: (sheetContext) => _AddToPlaylistSheet(tracks: tracks),
+  return _showSheet(context, tracks: tracks);
+}
+
+Future<void> _showSheet(
+  BuildContext context, {
+  List<Track> tracks = const [],
+  String? externalItemId,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  return AdaptivePresentation.showPopover<void>(
+    context,
+    width: 340,
+    maxHeight: 460,
+    builder: (_) => _AddToPlaylistSheet(
+      tracks: tracks,
+      externalItemId: externalItemId,
+      rootMessenger: messenger,
+    ),
   );
 }
 
 class _AddToPlaylistSheet extends StatelessWidget {
   final List<Track> tracks;
-  const _AddToPlaylistSheet({required this.tracks});
+  final String? externalItemId;
+  final ScaffoldMessengerState? rootMessenger;
+  const _AddToPlaylistSheet({
+    required this.tracks,
+    this.externalItemId,
+    this.rootMessenger,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -50,10 +72,10 @@ class _AddToPlaylistSheet extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppBlur.sheetColor,
         borderRadius: desktop
-            ? BorderRadius.circular(AppRadius.xl)
+            ? BorderRadius.circular(AppRadius.l)
             : const BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: EdgeInsets.fromLTRB(16, desktop ? 4 : 0, 16, 24),
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.7,
       ),
@@ -122,32 +144,48 @@ class _AddToPlaylistSheet extends StatelessWidget {
                           return _PlaylistTile(
                             playlist: playlist,
                             onTap: () async {
+                              final addedMessage = context.tr(
+                                'playlist.tracksAdded',
+                                namedArgs: {
+                                  'count':
+                                      '${externalItemId != null ? 1 : tracks.length}',
+                                  'name': playlist.name,
+                                },
+                              );
                               try {
-                                final addTrack =
-                                    getIt<AddTrackToPlaylistUseCase>();
-                                for (final track in tracks) {
-                                  await addTrack(
-                                    playlistId: playlist.id,
-                                    trackId: track.id,
-                                  );
+                                if (externalItemId != null) {
+                                  await getIt<ExternalLibraryPort>()
+                                      .addToPlaylist(
+                                        playlist.id,
+                                        externalItemId!,
+                                      );
+                                }
+                                if (tracks.isNotEmpty) {
+                                  final addTrack =
+                                      getIt<AddTrackToPlaylistUseCase>();
+                                  for (final track in tracks) {
+                                    await addTrack(
+                                      playlistId: playlist.id,
+                                      trackId: track.id,
+                                    );
+                                  }
                                 }
                                 if (context.mounted) {
-                                  Navigator.pop(context);
-                                  CustomSnackBar.info(
-                                    context,
-                                    context.tr(
-                                      'playlist.tracksAdded',
-                                      namedArgs: {
-                                        'count': '${tracks.length}',
-                                        'name': playlist.name,
-                                      },
-                                    ),
-                                  );
+                                  Navigator.of(context).pop();
                                 }
-                              } catch (e) {
-                                if (context.mounted) {
-                                  CustomSnackBar.error(context, e.toString());
-                                }
+                                rootMessenger?.showSnackBar(
+                                  SnackBar(content: Text(addedMessage)),
+                                );
+                              } catch (e, stackTrace) {
+                                if (!context.mounted) return;
+                                final message = externalItemId != null
+                                    ? context.tr(externalFailureKey(e))
+                                    : UiError.fromException(
+                                        e,
+                                        stackTrace,
+                                        operation: 'playlist.add_track',
+                                      ).localized(context);
+                                CustomSnackBar.error(context, message);
                               }
                             },
                           );

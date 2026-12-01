@@ -11,6 +11,7 @@ import 'package:owlsonic/layers/presentation/features/track/ui/widgets/add_track
 import 'package:owlsonic/layers/presentation/shared/widgets/snackbars/custom_snack_bar.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/ui/desktop/desktop_import_workspace.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/ui/widgets/import_music_components.dart';
+import 'package:owlsonic/layers/presentation/features/settings/ui/connected_accounts/connected_services_section.dart';
 
 class ImportMusicScreen extends StatefulWidget {
   const ImportMusicScreen({super.key});
@@ -44,7 +45,7 @@ class _ImportMusicScreenState extends State<ImportMusicScreen> {
             value: cubit,
             child: ImportFilesSheet(previews: previews),
           ),
-        );
+        ).whenComplete(cubit.discardPickedTracks);
       case LocalTracksSelectionEmpty():
         CustomSnackBar.info(context, context.tr('import.noFilesSelected'));
       case LocalTracksPickFailure():
@@ -106,6 +107,8 @@ class _ImportMusicScreenState extends State<ImportMusicScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
               children: [
+                const ConnectedServicesImportBanner(),
+                const SizedBox(height: 22),
                 ImportSectionHeader(
                   label: context.tr('import.filesTitle'),
                   actionLabel: context.tr('import.fileFormats'),

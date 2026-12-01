@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "INVALID_SEARCH_CURSOR",
+    "message": "Invalid cursor",
+    "retryable": false,
+    "request_id": "req-1",
+    "details": []
+  }
+}

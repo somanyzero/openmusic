@@ -60,3 +60,18 @@ codex-session-*.md
 TODO.md
 TESTING.md
 .ai/ui_designer.md
+
+# Native Rust build artifacts
+/native/owlsonic_rs/target/
+/native/owlsonic_rs/macos/Libraries/
+
+# Xcode local build caches
+/ios/build/
+/macos/build/
+
+# Internal docs, agent instructions, and live/UAT test harnesses
+/docs/
+AGENTS.md
+/tool/live/
+/tool/uat/
+

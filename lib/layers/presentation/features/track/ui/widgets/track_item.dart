@@ -8,6 +8,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/music_analysis_status/music_analysis_status_cubit.dart';
 import 'package:owlsonic/layers/domain/entities/music_analysis_task.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/cached_image.dart';
+import 'package:owlsonic/layers/presentation/shared/widgets/track_like_button.dart';
 
 class TrackItem extends StatelessWidget {
   final Track track;
@@ -102,7 +103,9 @@ class TrackItem extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 8),
+            TrackLikeButton(track: track, iconSize: 18),
+            const SizedBox(width: 4),
             _TrailingControls(
               status: _buildStatus(context),
               onMoreTap: onMoreTap,
@@ -430,8 +433,9 @@ class _PlayingIndicatorState extends State<_PlayingIndicator>
   }
 }
 
-/// «Скачивается…» / «В очереди» next to a freshly imported track. [compact]
-/// shows only the icon, with the text as a tooltip (desktop table).
+/// «Скачивается…» / «В очереди» status pill next to a freshly imported track.
+/// [compact] renders an icon-only pill with a tooltip; otherwise shows both the
+/// icon and status label inside a pill badge.
 class TrackDownloadPendingLabel extends StatelessWidget {
   const TrackDownloadPendingLabel({
     super.key,
@@ -448,37 +452,60 @@ class TrackDownloadPendingLabel extends StatelessWidget {
     final text = context.tr(
       downloading ? 'download.inProgress' : 'download.queued',
     );
+    final bgColor = downloading
+        ? AppColors.accent.withValues(alpha: 0.12)
+        : AppColors.surface3;
+    final borderColor = downloading
+        ? AppColors.accent.withValues(alpha: 0.28)
+        : AppColors.borderAct;
+    final fgColor = downloading ? AppColors.text : AppColors.textSub;
     final icon = downloading
         ? const SizedBox.square(
             dimension: 10,
             child: CircularProgressIndicator(
-              strokeWidth: 1.5,
+              strokeWidth: 1.6,
               color: AppColors.accent,
             ),
           )
-        : const Icon(Icons.schedule_rounded, size: 12, color: AppColors.text);
+        : Icon(Icons.schedule_rounded, size: 12, color: fgColor);
+
+    final badge = Container(
+      padding: EdgeInsets.symmetric(horizontal: compact ? 7 : 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          icon,
+          if (!compact) ...[
+            const SizedBox(width: 5),
+            Text(
+              text,
+              style: GoogleFonts.figtree(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                height: 1.1,
+                color: fgColor,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
     if (compact) {
       return Tooltip(
         key: const ValueKey('track-download-pending'),
         message: text,
-        child: icon,
+        child: badge,
       );
     }
-    return Row(
+    return KeyedSubtree(
       key: const ValueKey('track-download-pending'),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        icon,
-        const SizedBox(width: 4),
-        Text(
-          text,
-          style: GoogleFonts.figtree(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: AppColors.text,
-          ),
-        ),
-      ],
+      child: badge,
     );
   }
 }

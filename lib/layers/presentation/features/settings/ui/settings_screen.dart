@@ -1,4 +1,6 @@
 import 'package:easy_localization/easy_localization.dart';
+import 'package:owlsonic/layers/presentation/features/settings/ui/connected_accounts/connected_services_section.dart';
+import 'package:owlsonic/layers/presentation/features/settings/ui/sharing_settings_section.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
@@ -10,12 +12,15 @@ import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/app_router/app_router_names.dart';
 import 'package:owlsonic/core/di/di.dart';
 import 'package:owlsonic/core/services/cloud/auto_sync_settings.dart';
+import 'package:owlsonic/core/services/cloud/cloud_audio_cache.dart';
+import 'package:owlsonic/layers/data/repositories/cloud_local_store.dart';
 import 'package:owlsonic/layers/domain/entities/statistic.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/music_analysis_status/music_analysis_status_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/account/bloc/cloud_session_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/history/bloc/history/history_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/statistic/bloc/statistic/statistic_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/telemetry/bloc/telemetry/telemetry_cubit.dart';
+import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/models/ui_error_localization.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/snackbars/custom_snack_bar.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/app_surface.dart';
@@ -33,6 +38,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _period = 2;
   final _listeningKey = GlobalKey();
   final _libraryKey = GlobalKey();
+  final _servicesKey = GlobalKey();
   final _appKey = GlobalKey();
 
   void _goTo(GlobalKey key) {
@@ -53,6 +59,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     StatsPeriod.allTime,
   ];
 
+  @override
+  void initState() {
+    super.initState();
+    final statsState = context.read<StatisticBloc>().state;
+    if (statsState is StatisticsLoaded) {
+      final idx = _statsPeriods.indexOf(statsState.statistics.period);
+      if (idx != -1) _period = idx;
+    }
+  }
+
   void _onPeriodChanged(BuildContext context, int index) {
     setState(() => _period = index);
     context.read<StatisticBloc>().add(ChangePeriodEvent(_statsPeriods[index]));
@@ -64,17 +80,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final showCategories = desktop && MediaQuery.sizeOf(context).width >= 900;
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(
-        backgroundColor: AppColors.bg,
-        scrolledUnderElevation: 0,
-        leading: desktop
-            ? null
-            : IconButton(
+      appBar: desktop
+          ? null
+          : AppBar(
+              backgroundColor: AppColors.bg,
+              scrolledUnderElevation: 0,
+              leading: IconButton(
                 onPressed: context.pop,
                 icon: const Icon(Icons.keyboard_arrow_left, size: 28),
                 color: AppColors.text,
               ),
-      ),
+            ),
       body: SafeArea(
         child: Center(
           child: ConstrainedBox(
@@ -87,7 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   SizedBox(
                     width: 180,
                     child: Padding(
-                      padding: const EdgeInsets.only(left: 18, top: 40),
+                      padding: const EdgeInsets.only(left: 18, top: 24),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -98,6 +114,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           TextButton(
                             onPressed: () => _goTo(_libraryKey),
                             child: Text(context.tr('settings.library')),
+                          ),
+                          TextButton(
+                            onPressed: () => _goTo(_servicesKey),
+                            child: Text(
+                              context.tr('connectedServices.railLabel'),
+                            ),
                           ),
                           TextButton(
                             onPressed: () => _goTo(_appKey),
@@ -112,15 +134,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     slivers: [
                       SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(
+                          padding: EdgeInsets.fromLTRB(
                             AppSpacing.screenH,
-                            0,
+                            desktop ? 20 : 0,
                             AppSpacing.screenH,
                             8,
                           ),
                           child: Text(
                             context.tr('settings.title'),
-                            style: AppText.display1,
+                            style: desktop
+                                ? AppText.display2
+                                : AppText.display1,
                           ),
                         ),
                       ),
@@ -150,7 +174,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppSpacing.screenH,
                           ),
-                          child:
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
                               BlocBuilder<
                                 MusicAnalysisStatusCubit,
                                 MusicAnalysisStatusState
@@ -158,6 +184,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 builder: (context, analysis) =>
                                     _LibrarySection(analysis: analysis),
                               ),
+                              const _OfflineDownloadsCard(),
+                            ],
+                          ),
+                        ),
+                      ),
+
+                      _sectionHeader(
+                        context
+                            .tr('connectedServices.sectionTitle')
+                            .toUpperCase(),
+                        key: _servicesKey,
+                      ),
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: AppSpacing.screenH,
+                          ),
+                          child: ConnectedServicesSection(),
                         ),
                       ),
 
@@ -173,6 +217,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           child: _AppSection(),
                         ),
                       ),
+
+                      const SliverToBoxAdapter(child: SharingSettingsSection()),
 
                       SliverToBoxAdapter(
                         child: SizedBox(height: desktop ? 32 : 24),
@@ -580,6 +626,182 @@ class _LibrarySection extends StatelessWidget {
   }
 }
 
+class _OfflineDownloadsCard extends StatefulWidget {
+  const _OfflineDownloadsCard();
+
+  @override
+  State<_OfflineDownloadsCard> createState() => _OfflineDownloadsCardState();
+}
+
+class _OfflineDownloadsCardState extends State<_OfflineDownloadsCard> {
+  ({int trackCount, int totalBytes})? _stats;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadStats();
+  }
+
+  Future<void> _loadStats() async {
+    if (!getIt.isRegistered<CloudLocalStore>()) return;
+    final stats = await getIt<CloudLocalStore>().downloadedCloudAudioStats();
+    if (mounted) setState(() => _stats = stats);
+  }
+
+  static String _formatBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return '$bytes B';
+  }
+
+  Future<void> _confirmAndClear() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: AppRadius.cardBR),
+        title: Text(
+          ctx.tr('settings.freeStorageConfirmTitle'),
+          style: AppText.display3,
+        ),
+        content: Text(
+          ctx.tr('settings.freeStorageConfirmBody'),
+          style: AppText.bodyM,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(ctx.tr('common.cancel'), style: AppText.bodyM),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(ctx.tr('settings.freeStorageAction')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final result = await getIt<CloudLocalStore>().clearDownloadedCloudAudio();
+      if (getIt.isRegistered<CloudAudioCache>()) {
+        await getIt<CloudAudioCache>().clear();
+      }
+      if (!mounted) return;
+      try {
+        context.read<TrackBloc>().add(LoadTracksEvent());
+      } catch (_) {}
+      CustomSnackBar.success(
+        context,
+        context.tr(
+          'settings.freeStorageDone',
+          namedArgs: {
+            'size': _formatBytes(result.bytesFreed),
+            'count': '${result.tracksFreed}',
+          },
+        ),
+      );
+      await _loadStats();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!getIt.isRegistered<CloudLocalStore>()) {
+      return const SizedBox.shrink();
+    }
+    final stats = _stats;
+    if (stats == null) return const SizedBox.shrink();
+
+    final hasDownloads = stats.trackCount > 0;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Container(
+        key: const ValueKey('settings-offline-downloads'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.l,
+          vertical: AppSpacing.m,
+        ),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: AppRadius.cardBR,
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: const Icon(
+                Icons.cloud_done_outlined,
+                color: AppColors.textSub,
+                size: 18,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    context.tr('settings.freeStorageTitle'),
+                    style: GoogleFonts.outfit(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                      color: AppColors.text,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    hasDownloads
+                        ? context.tr(
+                            'settings.freeStorageSubtitle',
+                            namedArgs: {
+                              'count': '${stats.trackCount}',
+                              'size': _formatBytes(stats.totalBytes),
+                            },
+                          )
+                        : context.tr('settings.freeStorageEmpty'),
+                    style: AppText.bodyM,
+                  ),
+                ],
+              ),
+            ),
+            if (hasDownloads) ...[
+              const SizedBox(width: 12),
+              OutlinedButton(
+                key: const ValueKey('settings-free-storage-button'),
+                onPressed: _busy ? null : _confirmAndClear,
+                child: _busy
+                    ? const SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(context.tr('settings.freeStorageAction')),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AppSection extends StatelessWidget {
   const _AppSection();
 
@@ -816,12 +1038,19 @@ class AboutAppScreen extends StatelessWidget {
 }
 
 /// The installed version and build number, for support requests.
-class _VersionRow extends StatelessWidget {
+class _VersionRow extends StatefulWidget {
   const _VersionRow();
 
   @override
+  State<_VersionRow> createState() => _VersionRowState();
+}
+
+class _VersionRowState extends State<_VersionRow> {
+  late final Future<String> _versionFuture = appVersionLabel();
+
+  @override
   Widget build(BuildContext context) => FutureBuilder<String>(
-    future: appVersionLabel(),
+    future: _versionFuture,
     builder: (context, snapshot) => _AppRow(
       label: context.tr('settings.version'),
       trailing: SelectableText(

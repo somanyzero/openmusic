@@ -1,17 +1,52 @@
 import 'package:owlsonic/layers/domain/entities/mood_wave.dart';
 import 'package:owlsonic/layers/domain/entities/wave_session.dart';
 import 'mood_wave_engine.dart';
+import 'unsaved_wave_source.dart';
+import 'wave_mix.dart';
 import 'wave_recommendation_engine.dart';
 
+/// Builds a Wave batch before anything reaches the player queue:
+///
+/// saved candidates (the existing engines) + unsaved candidates
+/// ([UnsavedWaveSource]) -> [mixWave] -> one [WaveRecommendationBatch] of
+/// ready-to-queue tracks. The player only ever sees the finished batch, so
+/// unsaved music is never inserted by touching player state.
+///
+/// Without an unsaved source (or with it unavailable) the batch is exactly
+/// what the saved engines produce.
 class WaveOrchestrator {
   final WaveRecommendationEngine? waveRecommendationEngine;
   final MoodWaveEngine? moodWaveEngine;
+  final UnsavedWaveSource? unsavedSource;
+  final WaveMixMode Function()? mixMode;
 
-  const WaveOrchestrator({this.waveRecommendationEngine, this.moodWaveEngine});
+  /// Songs the user asked never to get in a Wave (see WaveFeedbackStore).
+  final Set<String> Function()? blockedIds;
+
+  const WaveOrchestrator({
+    this.waveRecommendationEngine,
+    this.moodWaveEngine,
+    this.unsavedSource,
+    this.mixMode,
+    this.blockedIds,
+  });
+
+  /// Tracks per batch; also the size of a mixed batch.
+  int get batchSize =>
+      waveRecommendationEngine?.continuationConfig.batchSize ??
+      moodWaveEngine?.config.batchSize ??
+      5;
+
+  bool get _mixesUnsaved => unsavedSource?.isAvailable ?? false;
+
+  WaveMixMode get _mode => _mixesUnsaved
+      ? (mixMode?.call() ?? WaveMixMode.balanced)
+      : WaveMixMode.myLibrary;
 
   bool canGenerate(WaveSession session) =>
       waveRecommendationEngine != null ||
-      (moodWaveEngine != null && session.source is MoodWaveSource);
+      (moodWaveEngine != null && session.source is MoodWaveSource) ||
+      (_mode == WaveMixMode.discover && _mixesUnsaved);
 
   int get remainingQueueThreshold =>
       waveRecommendationEngine?.continuationConfig.remainingQueueThreshold ??
@@ -32,6 +67,92 @@ class WaveOrchestrator {
       const [0];
 
   Future<WaveRecommendationBatch?> generateWave(
+    WaveSession session, {
+    required String? currentTrackId,
+    Set<String> queuedTrackIds = const {},
+  }) async {
+    final blocked = blockedIds?.call();
+    if (blocked != null && blocked.isNotEmpty) {
+      queuedTrackIds = {...queuedTrackIds, ...blocked};
+    }
+    final mode = _mode;
+    if (mode == WaveMixMode.myLibrary) {
+      return _generateSaved(
+        session,
+        currentTrackId: currentTrackId,
+        queuedTrackIds: queuedTrackIds,
+      );
+    }
+    final exclude = <String>{
+      ...session.recentTrackIds,
+      ...session.cycleTrackIds,
+      ...queuedTrackIds,
+      ?currentTrackId,
+    };
+    if (mode == WaveMixMode.discover) {
+      // Only unsaved music; an empty answer is an empty batch, never a quiet
+      // fall-back to saved tracks.
+      final fresh = await _fresh(session, exclude);
+      return WaveRecommendationBatch(
+        candidates: fresh,
+        session: session.withGeneratedTracks(fresh.map((c) => c.track.id)),
+      );
+    }
+    final saved = await _generateSaved(
+      session,
+      currentTrackId: currentTrackId,
+      queuedTrackIds: queuedTrackIds,
+    );
+    final fresh = await _fresh(session, exclude);
+    final savedCandidates = saved?.candidates ?? const <WaveCandidate>[];
+    if (fresh.isEmpty) return saved;
+    final mix = mixWave<WaveCandidate>(
+      mode: WaveMixMode.balanced,
+      saved: savedCandidates,
+      fresh: fresh,
+      count: batchSize,
+    );
+    final keptSaved = {
+      for (final c in mix.items)
+        if (savedCandidates.contains(c)) c.track.id,
+    };
+    final dropped = {
+      for (final c in savedCandidates)
+        if (!keptSaved.contains(c.track.id)) c.track.id,
+    };
+    // Saved tracks the mix left out were not offered: they stay eligible.
+    final base = saved?.session ?? session;
+    final next = base
+        .copyWith(cycleTrackIds: base.cycleTrackIds.difference(dropped))
+        .withGeneratedTracks(
+          mix.items
+              .map((c) => c.track.id)
+              .where((id) => !keptSaved.contains(id)),
+        );
+    return WaveRecommendationBatch(candidates: mix.items, session: next);
+  }
+
+  Future<List<WaveCandidate>> _fresh(
+    WaveSession session,
+    Set<String> exclude,
+  ) async {
+    final found = await unsavedSource!.take(
+      batchSize,
+      session: session,
+      exclude: exclude,
+    );
+    return [
+      for (final c in found)
+        WaveCandidate(
+          track: c.track,
+          finalScore: c.similarity ?? 0,
+          globalSimilarity: c.similarity,
+          availableWeight: c.similarity == null ? 0 : 1,
+        ),
+    ];
+  }
+
+  Future<WaveRecommendationBatch?> _generateSaved(
     WaveSession session, {
     required String? currentTrackId,
     Set<String> queuedTrackIds = const {},

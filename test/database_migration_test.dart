@@ -457,7 +457,7 @@ INSERT INTO track_table (
       tables.map((row) => row.read<String>('name')),
       isNot(contains('play_record_table')),
     );
-    expect(version.read<int>('user_version'), 20);
+    expect(version.read<int>('user_version'), 28);
   });
 
   test('schema v12 marks existing embedding revision as unknown', () async {

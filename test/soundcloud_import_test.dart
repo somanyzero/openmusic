@@ -107,12 +107,23 @@ void main() {
     },
   );
 
-  test('a profile link is rejected without network calls', () async {
+  test('an artist profile link resolves artist tracks into a collection', () async {
+    final requests = <Uri>[];
+    final source = _source(requests);
+
+    final resolved = await source.resolve('https://soundcloud.com/artist');
+
+    expect(resolved.tracks.map((t) => t.id), ['101', '102']);
+    expect(resolved.collection?.id, 'soundcloud:artist:42');
+    expect(resolved.collection?.name, 'User');
+  });
+
+  test('a reserved root path is rejected without network calls', () async {
     final requests = <Uri>[];
     final source = _source(requests);
 
     await expectLater(
-      source.resolve('https://soundcloud.com/artist'),
+      source.resolve('https://soundcloud.com/upload'),
       throwsA(anything),
     );
     expect(requests.where((uri) => uri.path == '/resolve'), isEmpty);
@@ -246,6 +257,15 @@ SoundcloudTrackSource _source(
           }
           handler.resolve(
             ok({'id': 42, 'permalink': 'user', 'username': 'User'}),
+          );
+          return;
+        }
+        if (uri.path.endsWith('/tracks') && uri.path.startsWith('/users/')) {
+          handler.resolve(
+            ok({
+              'collection': [_track(101), _track(102)],
+              'next_href': null,
+            }),
           );
           return;
         }

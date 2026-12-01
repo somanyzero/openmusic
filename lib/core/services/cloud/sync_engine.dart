@@ -32,6 +32,57 @@ class SharedPreferencesSyncCursorStore implements SyncCursorStore {
   Future<void> clear() => _instance.remove(key);
 }
 
+/// The parser support epoch an account last finished a sync under. When the
+/// app learns to read events it used to skip, the stored epoch is lower and
+/// the account re-bootstraps once, so skipped events are not lost for good.
+abstract interface class SyncSupportEpochStore {
+  Future<int?> read();
+  Future<void> write(int epoch);
+}
+
+class SharedPreferencesSyncSupportEpochStore implements SyncSupportEpochStore {
+  SharedPreferencesSyncSupportEpochStore({
+    required String accountId,
+    SharedPreferencesAsync? preferences,
+  }) : key = 'owlsonic.sync_support_epoch.v1.$accountId',
+       _preferences = preferences;
+
+  final String key;
+  SharedPreferencesAsync? _preferences;
+  SharedPreferencesAsync get _instance =>
+      _preferences ??= SharedPreferencesAsync();
+
+  @override
+  Future<int?> read() => _instance.getInt(key);
+  @override
+  Future<void> write(int epoch) => _instance.setInt(key, epoch);
+}
+
+/// The sync view (see `SyncViewPolicy`) an account's cursor was issued under.
+/// Empty text is the legacy view.
+abstract interface class SyncViewStore {
+  Future<String?> read();
+  Future<void> write(String view);
+}
+
+class SharedPreferencesSyncViewStore implements SyncViewStore {
+  SharedPreferencesSyncViewStore({
+    required String accountId,
+    SharedPreferencesAsync? preferences,
+  }) : key = 'owlsonic.sync_view.v1.$accountId',
+       _preferences = preferences;
+
+  final String key;
+  SharedPreferencesAsync? _preferences;
+  SharedPreferencesAsync get _instance =>
+      _preferences ??= SharedPreferencesAsync();
+
+  @override
+  Future<String?> read() => _instance.getString(key);
+  @override
+  Future<void> write(String view) => _instance.setString(key, view);
+}
+
 /// Applies one sync page to the local database. Implementations MUST be
 /// transactional (all events of the page or none) and idempotent (replaying an
 /// already-applied page is a no-op).

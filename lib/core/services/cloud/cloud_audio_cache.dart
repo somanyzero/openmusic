@@ -75,7 +75,10 @@ class CloudAudioCache {
 
   Future<Directory>? _directory;
   Map<String, String>? _index; // file key -> absolute path
+  Future<Map<String, String>>? _loadingEntries;
   final _inflight = <String, Future<void>>{};
+  final _cancelTokens = <CancelToken>{};
+  int _generation = 0;
 
   /// The cached file of [trackId], marking it as recently used, or null.
   Future<String?> lookup(String trackId) async {
@@ -85,7 +88,7 @@ class CloudAudioCache {
     if (path == null) return null;
     final file = File(path);
     if (!await file.exists()) {
-      entries.remove(key);
+      if (entries[key] == path) entries.remove(key);
       return null;
     }
     try {
@@ -109,9 +112,13 @@ class CloudAudioCache {
     final key = _key(trackId);
     final running = _inflight[key];
     if (running != null) return running;
-    final future = _download(trackId, key).whenComplete(() {
+    final generation = _generation;
+    late final Future<void> future;
+    future = _download(trackId, key, generation).whenComplete(() {
       // Block body: returning the removed future would await itself.
-      _inflight.remove(key);
+      if (identical(_inflight[key], future)) {
+        _inflight.remove(key);
+      }
     });
     _inflight[key] = future;
     return future;
@@ -120,11 +127,20 @@ class CloudAudioCache {
   /// Moves an existing file (e.g. an offline copy the user no longer keeps)
   /// into the cache instead of deleting it.
   Future<void> adopt(String trackId, File file) async {
+    final generation = _generation;
     final key = _key(trackId);
     final dir = await _dir();
+    final entries = await _entries();
+    if (_generation != generation) return;
     final target = File(p.join(dir.path, '$key${p.extension(file.path)}'));
     await _move(file, target);
-    (await _entries())[key] = target.path;
+    if (_generation != generation) {
+      try {
+        await target.delete();
+      } catch (_) {}
+      return;
+    }
+    entries[key] = target.path;
     await _evict(keep: key);
   }
 
@@ -147,30 +163,48 @@ class CloudAudioCache {
   }
 
   Future<void> clear() async {
+    _generation++;
+    _inflight.clear();
+    for (final token in _cancelTokens.toList()) {
+      token.cancel('cache cleared');
+    }
+    _cancelTokens.clear();
     final entries = await _entries();
-    for (final path in entries.values) {
+    final paths = entries.values.toList();
+    entries.clear();
+    for (final path in paths) {
       try {
         await File(path).delete();
       } catch (_) {}
     }
-    entries.clear();
   }
 
-  Future<void> _download(String trackId, String key) async {
+  Future<void> _download(String trackId, String key, int generation) async {
     final entries = await _entries();
-    if (entries.containsKey(key)) return;
+    if (_generation != generation || entries.containsKey(key)) return;
     final dir = await _dir();
+    if (_generation != generation) return;
     final free = await _space?.freeBytes(dir.path);
+    if (_generation != generation) return;
     if (free != null && free < minFreeBytes) return;
-    final partial = File(p.join(dir.path, '$key.part'));
+    final partial = File(p.join(dir.path, '$key.$generation.part'));
+    final cancel = CancelToken();
+    _cancelTokens.add(cancel);
     try {
       final uri = await _playbackUrl(trackId);
-      final cancel = CancelToken();
+      if (_generation != generation) {
+        cancel.cancel('cache cleared');
+        return;
+      }
       final response = await _dio.getUri<ResponseBody>(
         uri,
         options: Options(responseType: ResponseType.stream),
         cancelToken: cancel,
       );
+      if (_generation != generation) {
+        cancel.cancel('cache cleared');
+        return;
+      }
       final sink = partial.openWrite();
       try {
         await sink.addStream(
@@ -184,30 +218,46 @@ class CloudAudioCache {
       } finally {
         await sink.close();
       }
+      if (_generation != generation) {
+        if (await partial.exists()) await partial.delete();
+        return;
+      }
       final extension = audioExtensionFor(
         response.headers.value(Headers.contentTypeHeader),
         uri.path,
       );
       final target = File(p.join(dir.path, '$key.$extension'));
       await partial.rename(target.path);
+      if (_generation != generation) {
+        try {
+          await target.delete();
+        } catch (_) {}
+        return;
+      }
       entries[key] = target.path;
       await _evict(keep: key);
     } catch (error, stackTrace) {
-      if (await partial.exists()) await partial.delete();
+      try {
+        if (await partial.exists()) await partial.delete();
+      } catch (_) {}
+      if (_generation != generation || cancel.isCancelled) return;
       await AppLogger.warning(
         'Could not cache a streamed cloud track.',
         operation: 'owlsonic.audio_cache',
         error: error,
         stackTrace: stackTrace,
       );
+    } finally {
+      _cancelTokens.remove(cancel);
     }
   }
 
   Future<void> _evict({required String keep}) async {
     final entries = await _entries();
+    final snapshot = entries.entries.toList();
     final files = <({String key, File file, int size, DateTime used})>[];
     var total = 0;
-    for (final entry in entries.entries) {
+    for (final entry in snapshot) {
       final file = File(entry.value);
       try {
         final stat = await file.stat();
@@ -228,7 +278,9 @@ class CloudAudioCache {
       if (entry.key == keep) continue;
       try {
         await entry.file.delete();
-        entries.remove(entry.key);
+        if (entries[entry.key] == entry.file.path) {
+          entries.remove(entry.key);
+        }
         total -= entry.size;
       } catch (_) {}
     }
@@ -240,23 +292,31 @@ class CloudAudioCache {
         return dir;
       });
 
-  Future<Map<String, String>> _entries() async {
+  Future<Map<String, String>> _entries() {
     final existing = _index;
-    if (existing != null) return existing;
+    if (existing != null) return Future.value(existing);
+    return _loadingEntries ??= _loadEntries().whenComplete(() {
+      _loadingEntries = null;
+    });
+  }
+
+  Future<Map<String, String>> _loadEntries() async {
     final dir = await _dir();
     final index = <String, String>{};
     await for (final entity in dir.list()) {
       if (entity is! File) continue;
       if (entity.path.endsWith('.part')) {
-        // Left over from an interrupted download.
-        try {
-          await entity.delete();
-        } catch (_) {}
+        // Left over from an interrupted download on a previous launch.
+        if (_cancelTokens.isEmpty) {
+          try {
+            await entity.delete();
+          } catch (_) {}
+        }
         continue;
       }
       index[p.basenameWithoutExtension(entity.path)] = entity.path;
     }
-    return _index = index;
+    return _index ??= index;
   }
 
   static Future<void> _move(File from, File to) async {

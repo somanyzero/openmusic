@@ -86,14 +86,20 @@ class PlaylistDetailBloc
     await _playlistSubscription?.cancel();
     await _trackSubscription?.cancel();
     _playlistSubscription = _watchPlaylist(event.playlistId).listen(
-      (playlist) => add(_PlaylistDetailSnapshotReceived(playlist)),
-      onError: (error, stackTrace) =>
-          add(_PlaylistDetailStreamErrored(error, stackTrace)),
+      (playlist) {
+        if (!isClosed) add(_PlaylistDetailSnapshotReceived(playlist));
+      },
+      onError: (error, stackTrace) {
+        if (!isClosed) add(_PlaylistDetailStreamErrored(error, stackTrace));
+      },
     );
     _trackSubscription = _trackChanges.listen(
-      (_) => add(const _PlaylistTrackDataChanged()),
-      onError: (error, stackTrace) =>
-          add(_PlaylistDetailStreamErrored(error, stackTrace)),
+      (_) {
+        if (!isClosed) add(const _PlaylistTrackDataChanged());
+      },
+      onError: (error, stackTrace) {
+        if (!isClosed) add(_PlaylistDetailStreamErrored(error, stackTrace));
+      },
     );
   }
 
@@ -183,15 +189,45 @@ class PlaylistDetailBloc
     final current = state;
     if (current is! PlaylistDetailLoaded) return;
 
-    final optimistic = current.playlist.copyWith(
-      trackIds: current.playlist.trackIds
+    final targetIndex = event.index;
+    final hasDuplicate =
+        current.tracks.where((t) => t.id == event.trackId).length > 1;
+    final List<Track> tracks;
+    final List<String> nextIds;
+    if (targetIndex != null &&
+        targetIndex >= 0 &&
+        targetIndex < current.tracks.length &&
+        current.tracks[targetIndex].id == event.trackId &&
+        hasDuplicate) {
+      tracks = List<Track>.of(current.tracks)..removeAt(targetIndex);
+      nextIds = List<String>.of(current.playlist.trackIds);
+      var seen = 0;
+      final targetOccurrence = current.tracks
+          .take(targetIndex + 1)
+          .where((t) => t.id == event.trackId)
+          .length;
+      for (var i = 0; i < nextIds.length; i++) {
+        if (nextIds[i] == event.trackId) {
+          seen++;
+          if (seen == targetOccurrence) {
+            nextIds.removeAt(i);
+            break;
+          }
+        }
+      }
+    } else {
+      tracks = current.tracks
+          .where((track) => track.id != event.trackId)
+          .toList();
+      nextIds = current.playlist.trackIds
           .where((id) => id != event.trackId)
-          .toList(),
+          .toList();
+    }
+
+    final optimistic = current.playlist.copyWith(
+      trackIds: nextIds,
       revision: current.playlist.revision + 1,
     );
-    final tracks = current.tracks
-        .where((track) => track.id != event.trackId)
-        .toList();
     emit(PlaylistDetailLoaded(playlist: optimistic, tracks: tracks));
     try {
       await _updatePlaylist.removeTrack(current.playlist, event.trackId);
@@ -222,20 +258,39 @@ class PlaylistDetailBloc
     }
 
     final tracks = List<Track>.from(current.tracks);
-    tracks.insert(newIndex, tracks.removeAt(event.oldIndex));
     final ids = List<String>.from(current.playlist.trackIds);
-    ids.insert(newIndex, ids.removeAt(event.oldIndex));
+
+    // Map visible `current.tracks` positions to their exact slots in
+    // `current.playlist.trackIds` in case any trackIds are unresolved locally.
+    final resolvedSlots = <int>[];
+    var trackCursor = 0;
+    for (
+      var i = 0;
+      i < ids.length && trackCursor < current.tracks.length;
+      i++
+    ) {
+      if (ids[i] == current.tracks[trackCursor].id) {
+        resolvedSlots.add(i);
+        trackCursor++;
+      }
+    }
+
+    final rawOld = resolvedSlots.length == current.tracks.length
+        ? resolvedSlots[event.oldIndex]
+        : event.oldIndex;
+    final rawNew = resolvedSlots.length == current.tracks.length
+        ? resolvedSlots[newIndex]
+        : newIndex;
+
+    tracks.insert(newIndex, tracks.removeAt(event.oldIndex));
+    ids.insert(rawNew, ids.removeAt(rawOld));
     final optimistic = current.playlist.copyWith(
       trackIds: ids,
       revision: current.playlist.revision + 1,
     );
     emit(PlaylistDetailLoaded(playlist: optimistic, tracks: tracks));
     try {
-      await _updatePlaylist.reorderTracks(
-        current.playlist,
-        event.oldIndex,
-        event.newIndex,
-      );
+      await _updatePlaylist.reorderTracks(current.playlist, rawOld, rawNew);
     } catch (error, stackTrace) {
       _emitLoadedFailure(current, error, stackTrace, emit);
     }

@@ -10,10 +10,12 @@ part 'search_state.dart';
 
 class SearchBloc extends Bloc<SearchEvent, SearchState> {
   final SearchUseCase searchUseCase;
+  int _requestGeneration = 0;
 
-  SearchBloc({required this.searchUseCase}) : super(SearchInitial()) {
+  SearchBloc({required this.searchUseCase}) : super(const SearchInitial()) {
     on<SearchLocalEvent>(_onSearchLocal);
     on<SearchExternalEvent>(_onSearchExternal);
+    on<LoadMoreSearchEvent>(_onLoadMore);
     on<ClearSearchEvent>(_onClearSearch);
   }
 
@@ -21,34 +23,87 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     SearchLocalEvent event,
     Emitter<SearchState> emit,
   ) async {
-    if (event.query.isEmpty) {
-      emit(SearchInitial());
+    final query = event.query.trim();
+    if (query.isEmpty) {
+      _requestGeneration++;
+      emit(const SearchInitial());
       return;
     }
 
-    if (event.offset == 0) {
-      emit(SearchLoading());
+    if (event.offset > 0) {
+      final currentState = state;
+      if (currentState is! SearchLoaded ||
+          !currentState.isLocal ||
+          !currentState.hasMore ||
+          currentState.loadingMore) {
+        return;
+      }
+      if (currentState.query.isNotEmpty && currentState.query != query) {
+        return;
+      }
+      final generation = ++_requestGeneration;
+      emit(currentState.copyWith(loadingMore: true));
+      try {
+        final result = await searchUseCase.searchLocal(
+          query,
+          offset: event.offset,
+        );
+        if (generation != _requestGeneration || isClosed) return;
+        final latestState = state;
+        final existing =
+            latestState is SearchLoaded &&
+                latestState.isLocal &&
+                latestState.query == query
+            ? latestState.tracks
+            : currentState.tracks;
+        final merged = _dedupeTracks([...existing, ...result.tracks]);
+        emit(
+          SearchLoaded(
+            tracks: merged,
+            isLocal: true,
+            hasMore: result.hasMore,
+            currentOffset: result.offset,
+            query: query,
+            loadingMore: false,
+            nextOffset: result.offset + result.tracks.length,
+          ),
+        );
+      } catch (e, stackTrace) {
+        if (generation != _requestGeneration || isClosed) return;
+        final latestState = state;
+        if (latestState is SearchLoaded && latestState.loadingMore) {
+          emit(latestState.copyWith(loadingMore: false));
+        } else {
+          emit(
+            SearchError(
+              UiError.fromException(e, stackTrace, operation: 'search.local'),
+            ),
+          );
+        }
+      }
+      return;
     }
 
-    try {
-      final result = await searchUseCase.searchLocal(
-        event.query,
-        offset: event.offset,
-      );
+    final generation = ++_requestGeneration;
+    emit(const SearchLoading());
 
-      final existing = (event.offset > 0 && state is SearchLoaded)
-          ? (state as SearchLoaded).tracks
-          : <Track>[];
+    try {
+      final result = await searchUseCase.searchLocal(query, offset: 0);
+      if (generation != _requestGeneration || isClosed) return;
 
       emit(
         SearchLoaded(
-          tracks: [...existing, ...result.tracks],
+          tracks: _dedupeTracks(result.tracks),
           isLocal: true,
           hasMore: result.hasMore,
           currentOffset: result.offset,
+          query: query,
+          loadingMore: false,
+          nextOffset: result.offset + result.tracks.length,
         ),
       );
     } catch (e, stackTrace) {
+      if (generation != _requestGeneration || isClosed) return;
       emit(
         SearchError(
           UiError.fromException(e, stackTrace, operation: 'search.local'),
@@ -61,40 +116,50 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     SearchExternalEvent event,
     Emitter<SearchState> emit,
   ) async {
-    if (event.query.isEmpty) {
-      emit(SearchInitial());
+    final query = event.query.trim();
+    if (query.isEmpty) {
+      _requestGeneration++;
+      emit(const SearchInitial());
       return;
     }
 
-    if (event.offset == 0) {
-      emit(SearchLoading());
+    if (event.offset > 0) {
+      await _loadMoreExternal(
+        emit,
+        explicitQuery: query,
+        explicitOffset: event.offset,
+      );
+      return;
     }
 
-    try {
-      final newResults = await searchUseCase.searchExternal(
-        event.query,
-        offset: event.offset,
-      );
+    final generation = ++_requestGeneration;
+    emit(const SearchLoading());
 
-      final currentState = state;
-      final allResults = event.offset == 0
-          ? newResults
-          : <TrackPreview>[
-              ...(currentState is SearchLoaded
-                  ? currentState.trackPreviews
-                  : []),
-              ...newResults,
-            ];
+    try {
+      final newResults = await searchUseCase.searchExternal(query, offset: 0);
+      if (generation != _requestGeneration || isClosed) return;
+
+      final deduped = dedupePreviews(newResults);
+      final soundcloudCount = newResults
+          .where((p) => p.source.name == 'soundcloud')
+          .length;
+      final pageStep = soundcloudCount > 0
+          ? soundcloudCount
+          : newResults.length;
 
       emit(
         SearchLoaded(
-          trackPreviews: allResults,
+          trackPreviews: deduped,
           isLocal: false,
-          hasMore: newResults.length >= 30,
-          currentOffset: event.offset,
+          hasMore: soundcloudCount >= SearchUseCase.pageSize,
+          currentOffset: 0,
+          query: query,
+          loadingMore: false,
+          nextOffset: pageStep,
         ),
       );
     } catch (e, stackTrace) {
+      if (generation != _requestGeneration || isClosed) return;
       emit(
         SearchError(
           UiError.fromException(e, stackTrace, operation: 'search.external'),
@@ -103,10 +168,109 @@ class SearchBloc extends Bloc<SearchEvent, SearchState> {
     }
   }
 
+  Future<void> _onLoadMore(
+    LoadMoreSearchEvent event,
+    Emitter<SearchState> emit,
+  ) async {
+    await _loadMoreExternal(emit);
+  }
+
+  Future<void> _loadMoreExternal(
+    Emitter<SearchState> emit, {
+    String? explicitQuery,
+    int? explicitOffset,
+  }) async {
+    final currentState = state;
+    if (currentState is! SearchLoaded ||
+        currentState.loadingMore ||
+        !currentState.hasMore ||
+        currentState.isLocal) {
+      return;
+    }
+
+    final query = (explicitQuery ?? currentState.query).trim();
+    if (query.isEmpty) return;
+    if (currentState.query.isNotEmpty && currentState.query != query) {
+      return;
+    }
+
+    final offset = explicitOffset ?? currentState.nextOffset;
+    final generation = ++_requestGeneration;
+    emit(currentState.copyWith(query: query, loadingMore: true));
+
+    try {
+      final newResults = await searchUseCase.searchExternal(
+        query,
+        offset: offset,
+      );
+      if (generation != _requestGeneration || isClosed) return;
+
+      final latestState = state;
+      final existing =
+          latestState is SearchLoaded &&
+              !latestState.isLocal &&
+              (latestState.query.isEmpty || latestState.query == query)
+          ? latestState.trackPreviews
+          : currentState.trackPreviews;
+      final merged = dedupePreviews([...existing, ...newResults]);
+      final soundcloudCount = newResults
+          .where((p) => p.source.name == 'soundcloud')
+          .length;
+      final pageStep = soundcloudCount > 0
+          ? soundcloudCount
+          : newResults.length;
+
+      emit(
+        SearchLoaded(
+          trackPreviews: merged,
+          isLocal: false,
+          hasMore: soundcloudCount >= SearchUseCase.pageSize,
+          currentOffset: offset,
+          query: query,
+          loadingMore: false,
+          nextOffset: offset + pageStep,
+        ),
+      );
+    } catch (e, stackTrace) {
+      if (generation != _requestGeneration || isClosed) return;
+      final latestState = state;
+      if (latestState is SearchLoaded && latestState.loadingMore) {
+        emit(latestState.copyWith(loadingMore: false));
+      } else {
+        emit(
+          SearchError(
+            UiError.fromException(e, stackTrace, operation: 'search.external'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _onClearSearch(
     ClearSearchEvent event,
     Emitter<SearchState> emit,
   ) async {
-    emit(SearchInitial());
+    _requestGeneration++;
+    emit(const SearchInitial());
   }
+
+  static List<Track> _dedupeTracks(List<Track> tracks) {
+    final seen = <String>{};
+    return [
+      for (final track in tracks)
+        if (seen.add(track.id)) track,
+    ];
+  }
+}
+
+/// One row per song identity: the same provider song returned twice (paging
+/// overlap, a re-listed upload) appears once, in its first position. Songs of
+/// different sources with the same title stay separate: they are different
+/// recordings.
+List<TrackPreview> dedupePreviews(List<TrackPreview> previews) {
+  final seen = <String>{};
+  return [
+    for (final p in previews)
+      if (seen.add('${p.source.name}:${p.id}')) p,
+  ];
 }

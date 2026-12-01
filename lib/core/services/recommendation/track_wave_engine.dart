@@ -89,23 +89,12 @@ class TrackWaveEngine implements WaveRecommendationStrategy {
       ...queuedTrackIds,
       ?currentTrackId,
     };
-    final globalRanked = <({String id, double cosine, double similarity})>[];
-    for (final track in data.tracks) {
-      if (excluded.contains(track.id) || !_isPlayable(track)) continue;
-      final embedding = data.globals[track.id];
-      if (embedding == null) continue;
-      final cosine = AudioWaveScoring.cosine(profile, embedding.vector);
-      if (cosine == null) continue;
-      globalRanked.add((
-        id: track.id,
-        cosine: cosine,
-        similarity: AudioWaveScoring.normalizeCosine(cosine),
-      ));
-    }
-    globalRanked.sort((left, right) {
-      final score = right.similarity.compareTo(left.similarity);
-      return score != 0 ? score : left.id.compareTo(right.id);
-    });
+    final globalRanked = AudioWaveScoring.rankGlobalCandidates(profile, [
+      for (final track in data.tracks)
+        if (!excluded.contains(track.id) && _isPlayable(track))
+          if (data.globals[track.id] case final embedding?)
+            (id: track.id, vector: embedding.vector),
+    ]);
     final pool = globalRanked.take(_config.globalCandidatePoolSize);
     final seedTemporal = [
       if (data.temporals[source.trackId] case final embedding?)
@@ -132,19 +121,27 @@ class TrackWaveEngine implements WaveRecommendationStrategy {
         globalWeight: _config.globalWeight,
         temporalWeight: _config.temporalWeight,
       );
+      final track = data.byId[global.id]!;
       candidates.add(
         WaveCandidate(
-          track: data.byId[global.id]!,
+          track: track,
           globalCosineSimilarity: global.cosine,
           globalSimilarity: global.similarity,
           temporalSimilarity: temporalSimilarity,
-          finalScore: score.score,
+          finalScore: AudioWaveScoring.applyLikeBoost(
+            score.score,
+            track.likeLevel,
+          ),
           availableWeight: score.availableWeight,
         ),
       );
     }
     candidates.sort(_compareCandidates);
-    final selected = candidates.take(_config.batchSize).toList(growable: false);
+    final selected = AudioWaveScoring.diversifyByArtist(
+      candidates,
+      limit: _config.batchSize,
+      primaryArtistId: (candidate) => primaryWaveArtistId(candidate.track),
+    );
     return WaveRecommendationBatch(
       candidates: selected,
       session: session.withGeneratedTracks(

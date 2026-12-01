@@ -6,7 +6,12 @@ import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:owlsonic/core/app_router/app_router_names.dart';
 import 'package:owlsonic/core/di/di.dart';
+import 'package:owlsonic/core/layout/adaptive_presentation.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
+import 'package:owlsonic/core/services/cloud/server_capabilities_service.dart';
+import 'package:owlsonic/core/services/recommendation/mood_wave_config.dart';
+import 'package:owlsonic/core/services/recommendation/wave_mix.dart';
+import 'package:owlsonic/core/services/recommendation/wave_mix_settings.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/entities/artist.dart';
 import 'package:owlsonic/layers/domain/entities/track.dart';
@@ -29,7 +34,8 @@ enum WaveCardReadiness {
   /// Still looking at the library; Start is allowed and re-checks on tap.
   checking,
 
-  /// At least one playable track already has a mood position.
+  /// At least one playable track already has a mood position (or Discover mode
+  /// can play shared candidates from OwlSonic Streaming).
   ready,
 
   /// Tracks exist, but none has been analyzed yet.
@@ -39,10 +45,29 @@ enum WaveCardReadiness {
   needsAccount,
 }
 
+/// True when Wave is in Discover mode and the server offers shared Wave
+/// candidates for the signed-in account, so local library analysis is optional.
+bool canStartDiscoverWave({required bool signedIn}) {
+  if (!signedIn) return false;
+  if (!getIt.isRegistered<WaveMixSettings>() ||
+      !getIt.isRegistered<ServerCapabilitiesService>()) {
+    return false;
+  }
+  return getIt<WaveMixSettings>().mode.value == WaveMixMode.discover &&
+      getIt<ServerCapabilitiesService>().isEnabled(
+        ServerFeature.waveCandidates,
+      );
+}
+
 /// The event behind the one-tap "Start Wave": a mood Wave centered on the
-/// library's average mood, or null while nothing has been analyzed.
-Future<PlayerEvent?> defaultWaveEvent(WaveReadinessCubit readiness) async {
-  final target = await readiness.defaultTarget();
+/// library's average mood, or a neutral starting point in Discover mode.
+Future<PlayerEvent?> defaultWaveEvent(
+  WaveReadinessCubit readiness, {
+  bool allowNeutralFallback = false,
+}) async {
+  final target =
+      await readiness.defaultTarget() ??
+      (allowNeutralFallback ? MoodPoint(valence: 0, arousal: 0) : null);
   if (target == null) return null;
   return PlayerMoodWaveStarted(
     targetValence: target.valence,
@@ -55,7 +80,11 @@ Future<PlayerEvent?> defaultWaveEvent(WaveReadinessCubit readiness) async {
 /// Starts a sensible Wave right away; explains why when it cannot.
 Future<void> startDefaultWave(BuildContext context) async {
   final player = context.read<PlayerBloc>();
-  final event = await defaultWaveEvent(context.read<WaveReadinessCubit>());
+  final signedIn = context.read<CloudStatusCubit?>()?.state.signedIn ?? false;
+  final event = await defaultWaveEvent(
+    context.read<WaveReadinessCubit>(),
+    allowNeutralFallback: canStartDiscoverWave(signedIn: signedIn),
+  );
   if (!context.mounted) return;
   if (event == null) {
     CustomSnackBar.info(context, context.tr('wave.notReady'));
@@ -70,34 +99,15 @@ void openMoodPicker(BuildContext context) =>
     context.pushNamed(AppRouterNames.moodMap);
 
 void openWaveSettings(BuildContext context) {
-  if (AppLayout.isDesktopPlatform) {
-    showDialog<void>(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: AppColors.sheetSurface,
-        insetPadding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: math.min(560, MediaQuery.sizeOf(context).width - 48),
-            maxHeight: math.min(700, MediaQuery.sizeOf(context).height - 48),
-          ),
-          child: const WaveSettingsSheet(),
-        ),
-      ),
-    );
-    return;
-  }
-  showModalBottomSheet<void>(
-    context: context,
-    useRootNavigator: true,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: AppColors.sheetSurface,
+  AdaptivePresentation.showPopover<void>(
+    context,
+    width: 480,
+    maxHeight: 580,
     builder: (_) => const WaveSettingsSheet(),
   );
 }
 
-class WaveCard extends StatelessWidget {
+class WaveCard extends StatefulWidget {
   const WaveCard({
     super.key,
     this.padding = const EdgeInsets.fromLTRB(24, 16, 24, 0),
@@ -109,44 +119,139 @@ class WaveCard extends StatelessWidget {
   /// Mobile Home: Wave as the primary feature, shrinking while it plays.
   final bool dense;
 
+  static final _fallbackMix = ValueNotifier<WaveMixMode>(WaveMixMode.myLibrary);
+  static final _fallbackCaps = ValueNotifier<CapabilitiesState>(
+    const CapabilitiesState.unknown(),
+  );
+
+  @override
+  State<WaveCard> createState() => _WaveCardState();
+}
+
+class _WaveCardState extends State<WaveCard> {
+  bool _inlineSettingsOpen = false;
+
   @override
   Widget build(BuildContext context) {
-    return BlocBuilder<PlayerBloc, PlayerState>(
-      buildWhen: (previous, current) =>
-          previous.waveSession != current.waveSession ||
-          previous.waveContinuationStatus != current.waveContinuationStatus ||
-          previous.queue != current.queue ||
-          previous.currentIndex != current.currentIndex,
-      builder: (context, state) =>
-          BlocBuilder<WaveReadinessCubit, WaveReadinessState>(
-            builder: (context, readiness) =>
-                BlocBuilder<CloudStatusCubit, CloudStatusState>(
-                  builder: (context, cloud) => WaveCardView(
-                    padding: padding,
-                    dense: dense,
-                    state: state,
-                    readiness: !readiness.loaded
-                        ? WaveCardReadiness.checking
-                        : readiness.isReady
-                        ? WaveCardReadiness.ready
-                        : cloud.kind == CloudStatusKind.deviceOnly
-                        ? WaveCardReadiness.needsAccount
-                        : WaveCardReadiness.preparing,
-                    onStart: () => startDefaultWave(context),
-                    onChooseMood: () => openMoodPicker(context),
-                    onConfigure: () => openWaveSettings(context),
-                    onSignIn: () => context.pushNamed(AppRouterNames.account),
-                    onStop: () =>
-                        context.read<PlayerBloc>().add(PlayerWaveStopped()),
-                    onRetry: () => context.read<PlayerBloc>().add(
-                      PlayerWaveRetryRequested(),
+    final mixListenable = getIt.isRegistered<WaveMixSettings>()
+        ? getIt<WaveMixSettings>().mode
+        : WaveCard._fallbackMix;
+    final capsListenable = getIt.isRegistered<ServerCapabilitiesService>()
+        ? getIt<ServerCapabilitiesService>().state
+        : WaveCard._fallbackCaps;
+    final desktop = AppLayout.isDesktopPlatform;
+    return ListenableBuilder(
+      listenable: Listenable.merge([mixListenable, capsListenable]),
+      builder: (context, _) => BlocBuilder<PlayerBloc, PlayerState>(
+        buildWhen: (previous, current) =>
+            previous.waveSession != current.waveSession ||
+            previous.waveContinuationStatus != current.waveContinuationStatus ||
+            previous.queue != current.queue ||
+            previous.currentIndex != current.currentIndex,
+        builder: (context, state) =>
+            BlocBuilder<WaveReadinessCubit, WaveReadinessState>(
+              builder: (context, readiness) =>
+                  BlocBuilder<CloudStatusCubit, CloudStatusState>(
+                    builder: (context, cloud) => Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        WaveCardView(
+                          padding: widget.padding,
+                          dense: widget.dense,
+                          state: state,
+                          readiness: !readiness.loaded
+                              ? WaveCardReadiness.checking
+                              : readiness.isReady ||
+                                    canStartDiscoverWave(
+                                      signedIn: cloud.signedIn,
+                                    )
+                              ? WaveCardReadiness.ready
+                              : cloud.kind == CloudStatusKind.deviceOnly
+                              ? WaveCardReadiness.needsAccount
+                              : WaveCardReadiness.preparing,
+                          onStart: () => startDefaultWave(context),
+                          onQuickPreset:
+                              ({
+                                required double valence,
+                                required double arousal,
+                                required MoodWaveMode mode,
+                              }) => context.read<PlayerBloc>().add(
+                                PlayerMoodWaveStarted(
+                                  targetValence: valence,
+                                  targetArousal: arousal,
+                                  radius: MoodWaveConfig.radiusForMode(mode),
+                                  mode: mode,
+                                ),
+                              ),
+                          onChooseMood: () => openMoodPicker(context),
+                          onConfigure: () {
+                            if (desktop) {
+                              setState(
+                                () =>
+                                    _inlineSettingsOpen = !_inlineSettingsOpen,
+                              );
+                            } else {
+                              openWaveSettings(context);
+                            }
+                          },
+                          onSignIn: () =>
+                              context.pushNamed(AppRouterNames.account),
+                          onStop: () => context.read<PlayerBloc>().add(
+                            PlayerWaveStopped(),
+                          ),
+                          onRetry: () => context.read<PlayerBloc>().add(
+                            PlayerWaveRetryRequested(),
+                          ),
+                        ),
+                        if (desktop)
+                          AnimatedSize(
+                            duration: AppAnim.desktopPanel,
+                            curve: AppAnim.desktopCurve,
+                            alignment: Alignment.topCenter,
+                            child: _inlineSettingsOpen
+                                ? Padding(
+                                    padding: widget.padding.add(
+                                      const EdgeInsets.only(top: 12),
+                                    ),
+                                    child: Container(
+                                      key: const ValueKey(
+                                        'wave-inline-settings-panel',
+                                      ),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadius.card,
+                                        ),
+                                        border: Border.all(
+                                          color: AppColors.borderAct,
+                                        ),
+                                      ),
+                                      clipBehavior: Clip.antiAlias,
+                                      child: WaveSettingsSheet(
+                                        inline: true,
+                                        onClose: () => setState(
+                                          () => _inlineSettingsOpen = false,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                      ],
                     ),
                   ),
-                ),
-          ),
+            ),
+      ),
     );
   }
 }
+
+typedef WaveQuickPresetCallback =
+    void Function({
+      required double valence,
+      required double arousal,
+      required MoodWaveMode mode,
+    });
 
 class WaveCardView extends StatelessWidget {
   const WaveCardView({
@@ -155,6 +260,7 @@ class WaveCardView extends StatelessWidget {
     required this.onConfigure,
     this.readiness = WaveCardReadiness.ready,
     this.onStart,
+    this.onQuickPreset,
     this.onChooseMood,
     this.onStop,
     this.onRetry,
@@ -168,6 +274,7 @@ class WaveCardView extends StatelessWidget {
   final PlayerState state;
   final WaveCardReadiness readiness;
   final VoidCallback? onStart;
+  final WaveQuickPresetCallback? onQuickPreset;
   final VoidCallback? onChooseMood;
   final VoidCallback onConfigure;
   final VoidCallback? onStop;
@@ -203,60 +310,139 @@ class WaveCardView extends StatelessWidget {
     // Playing: a smaller card, since the mini-player already has the controls.
     final compact = dense && session != null;
     final buttonHeight = compact ? 40.0 : 44.0;
+    final activeMode = session?.source is MoodWaveSource
+        ? (session!.source as MoodWaveSource).mode
+        : null;
+    final glowColor = switch (activeMode) {
+      MoodWaveMode.calm => const Color(0xFF4ADE80),
+      MoodWaveMode.lift => const Color(0xFFFBBF24),
+      MoodWaveMode.stay => const Color(0xFF60A5FA),
+      MoodWaveMode.explore => const Color(0xFFA78BFA),
+      null =>
+        session != null ? AppColors.accent : const Color(0xFF7C6CF6),
+    };
     return Padding(
       padding: padding,
       child: KeyedSubtree(
         key: const ValueKey('wave-card'),
-        child: AppSurface(
-          radius: AppRadius.card,
-          padding: compact
-              ? const EdgeInsets.fromLTRB(16, 10, 12, 2)
-              : const EdgeInsets.fromLTRB(16, 14, 12, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Color.lerp(
+                  AppColors.surface,
+                  glowColor,
+                  session != null ? 0.14 : 0.08,
+                )!,
+                AppColors.surface,
+                AppColors.bg.withValues(alpha: 0.92),
+              ],
+            ),
+            border: Border.all(
+              color: session != null
+                  ? glowColor.withValues(alpha: 0.45)
+                  : AppColors.border,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          key: const ValueKey('wave-card-source'),
-                          style: dense && !compact
-                              ? AppText.display2
-                              : AppText.display3,
+              Positioned(
+                right: -40,
+                top: -40,
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: Container(
+                      width: 220,
+                      height: 220,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            glowColor.withValues(
+                              alpha: session != null ? 0.24 : 0.13,
+                            ),
+                            glowColor.withValues(alpha: 0.0),
+                          ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          description,
-                          key: const ValueKey('wave-card-status'),
-                          maxLines: compact ? 1 : null,
-                          overflow: compact ? TextOverflow.ellipsis : null,
-                          style: AppText.bodyM,
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  if (state.isWaveGenerating)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 4),
-                      child: SizedBox.square(
-                        dimension: 20,
-                        child: CircularProgressIndicator(strokeWidth: 1.5),
-                      ),
-                    )
-                  else
-                    const OwlSonicGlyph(
-                      type: OwlSonicGlyphType.wave,
-                      size: 28,
-                      color: AppColors.muted,
-                    ),
-                ],
+                ),
               ),
+              Padding(
+                padding: compact
+                    ? const EdgeInsets.fromLTRB(18, 12, 14, 6)
+                    : const EdgeInsets.fromLTRB(22, 20, 20, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                key: const ValueKey('wave-card-source'),
+                                style: dense && !compact
+                                    ? AppText.display2
+                                    : AppText.display2.copyWith(fontSize: 22),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                description,
+                                key: const ValueKey('wave-card-status'),
+                                maxLines: compact ? 1 : null,
+                                overflow:
+                                    compact ? TextOverflow.ellipsis : null,
+                                style: AppText.bodyM.copyWith(
+                                  color: AppColors.textSub,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        if (state.isWaveGenerating)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 4),
+                            child: SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                              ),
+                            ),
+                          )
+                        else
+                          Container(
+                            width: 42,
+                            height: 42,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: glowColor.withValues(
+                                alpha: session != null ? 0.20 : 0.12,
+                              ),
+                              border: Border.all(
+                                color: glowColor.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: OwlSonicGlyph(
+                              type: OwlSonicGlyphType.wave,
+                              size: 22,
+                              color: session != null
+                                  ? glowColor
+                                  : AppColors.text,
+                            ),
+                          ),
+                      ],
+                    ),
               if (needsAccount && onSignIn != null)
                 Align(
                   alignment: Alignment.centerLeft,
@@ -339,7 +525,138 @@ class WaveCardView extends StatelessWidget {
                     );
                   },
                 ),
+                if (onQuickPreset != null && !compact) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in _quickVibePresets)
+                        _WaveQuickPresetChip(
+                          key: ValueKey('wave-preset-${preset.mode.name}'),
+                          icon: preset.icon,
+                          label: _modeLabel(context, preset.mode),
+                          accent: preset.color,
+                          active:
+                              session?.source is MoodWaveSource &&
+                              (session!.source as MoodWaveSource).mode ==
+                                  preset.mode,
+                          onTap: () => onQuickPreset!(
+                            valence: preset.valence,
+                            arousal: preset.arousal,
+                            mode: preset.mode,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ],
+            ],
+          ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+const _quickVibePresets = [
+  (
+    mode: MoodWaveMode.calm,
+    valence: 0.20,
+    arousal: 0.25,
+    icon: Icons.nights_stay_rounded,
+    color: Color(0xFF4ADE80),
+  ),
+  (
+    mode: MoodWaveMode.lift,
+    valence: 0.50,
+    arousal: 0.68,
+    icon: Icons.bolt_rounded,
+    color: Color(0xFFFBBF24),
+  ),
+  (
+    mode: MoodWaveMode.stay,
+    valence: 0.22,
+    arousal: 0.44,
+    icon: Icons.favorite_rounded,
+    color: Color(0xFF60A5FA),
+  ),
+  (
+    mode: MoodWaveMode.explore,
+    valence: 0.36,
+    arousal: 0.52,
+    icon: Icons.explore_rounded,
+    color: Color(0xFFA78BFA),
+  ),
+];
+
+class _WaveQuickPresetChip extends StatefulWidget {
+  const _WaveQuickPresetChip({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.accent,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color accent;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  State<_WaveQuickPresetChip> createState() => _WaveQuickPresetChipState();
+}
+
+class _WaveQuickPresetChipState extends State<_WaveQuickPresetChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final highlighted = widget.active || _hovered;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: InkWell(
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? widget.accent.withValues(alpha: 0.22)
+                : _hovered
+                ? AppColors.surface2
+                : AppColors.bg.withValues(alpha: 0.55),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: widget.active
+                  ? widget.accent.withValues(alpha: 0.75)
+                  : AppColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 13,
+                color: highlighted ? widget.accent : AppColors.textSub,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: AppText.bodyXS.copyWith(
+                  color: highlighted ? AppColors.text : AppColors.textSub,
+                  fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
             ],
           ),
         ),
@@ -358,6 +675,8 @@ class WaveSettingsSheet extends StatefulWidget {
     this.artists,
     this.pickMood,
     this.onEvent,
+    this.inline = false,
+    this.onClose,
   });
 
   final PlayerState? playerState;
@@ -369,6 +688,8 @@ class WaveSettingsSheet extends StatefulWidget {
   final Future<MoodPoint?> Function(BuildContext context, MoodPoint? current)?
   pickMood;
   final ValueChanged<PlayerEvent>? onEvent;
+  final bool inline;
+  final VoidCallback? onClose;
 
   @override
   State<WaveSettingsSheet> createState() => _WaveSettingsSheetState();
@@ -377,7 +698,6 @@ class WaveSettingsSheet extends StatefulWidget {
 class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
   late _WaveSourceChoice _source;
   MoodWaveMode _moodMode = MoodWaveMode.stay;
-  double _radius = 0.35;
   MoodPoint? _target;
 
   /// True while the starting mood is the one derived from the analyzed
@@ -389,6 +709,15 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
   String? _selectedArtistImageUrl;
   String _search = '';
   final _searchController = TextEditingController();
+
+  void _close(BuildContext context) {
+    final onClose = widget.onClose;
+    if (onClose != null) {
+      onClose();
+    } else {
+      Navigator.pop(context);
+    }
+  }
 
   @override
   void initState() {
@@ -402,7 +731,6 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
     switch (active) {
       case MoodWaveSource source:
         _moodMode = source.mode;
-        _radius = source.radius;
         _target = source.userTarget;
       case TrackWaveSource source:
         _selectedTrackId = source.trackId;
@@ -477,13 +805,17 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
       duration: AppAnim.fast,
       padding: EdgeInsets.only(bottom: desktop ? 0 : keyboard),
       child: Container(
-        height: desktop
-            ? math.min(700, media.size.height - 48)
+        height: widget.inline
+            ? 460
+            : desktop
+            ? math.min(580, media.size.height - 48)
             : math.min(media.size.height * 0.84, available),
         decoration: BoxDecoration(
-          color: AppBlur.sheetColor,
-          borderRadius: desktop
-              ? BorderRadius.circular(AppRadius.xl)
+          color: widget.inline ? AppColors.surface : AppBlur.sheetColor,
+          borderRadius: widget.inline
+              ? BorderRadius.circular(AppRadius.card)
+              : desktop
+              ? BorderRadius.circular(AppRadius.m)
               : const BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
         ),
         child: Material(
@@ -520,7 +852,12 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
   }
 
   Widget _header(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 4, 8, 10),
+    padding: EdgeInsets.fromLTRB(
+      20,
+      AppLayout.isDesktopPlatform ? 14 : 4,
+      8,
+      10,
+    ),
     child: Row(
       children: [
         Expanded(
@@ -531,7 +868,7 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
         ),
         IconButton(
           tooltip: context.tr('common.close'),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => _close(context),
           icon: const Icon(Icons.close, size: 18),
         ),
       ],
@@ -688,28 +1025,6 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
           key: const ValueKey('wave-mode-description'),
           style: AppText.bodyXS,
         ),
-        const SizedBox(height: 20),
-        Text(context.tr('waveSession.radius'), style: AppText.bodyL),
-        const SizedBox(height: 2),
-        Text(context.tr('waveSession.radiusHint'), style: AppText.bodyXS),
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            activeTrackColor: AppColors.accent,
-            inactiveTrackColor: AppColors.surface2,
-            thumbColor: AppColors.accent,
-            overlayColor: AppColors.glowWhite,
-            trackHeight: 2.0,
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8.0),
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16.0),
-          ),
-          child: Slider(
-            key: const ValueKey('wave-radius'),
-            value: _radius.clamp(0.05, 2),
-            min: 0.05,
-            max: 2,
-            onChanged: (value) => setState(() => _radius = value),
-          ),
-        ),
       ],
     );
   }
@@ -847,7 +1162,7 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
               ),
               onPressed: () {
                 _dispatch(context, PlayerWaveStopped());
-                Navigator.pop(context);
+                _close(context);
               },
               child: Text(context.tr('waveSession.stop')),
             ),
@@ -889,12 +1204,13 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
     switch (_source) {
       case _WaveSourceChoice.mood:
         final target = _target ?? MoodPoint(valence: 0, arousal: 0);
+        final modeRadius = MoodWaveConfig.radiusForMode(_moodMode);
         if (active?.source is MoodWaveSource) {
           _dispatch(
             context,
             PlayerWaveMoodSettingsUpdated(
               mode: _moodMode,
-              radius: _radius,
+              radius: modeRadius,
               targetValence: target.valence,
               targetArousal: target.arousal,
             ),
@@ -905,7 +1221,7 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
             PlayerMoodWaveStarted(
               targetValence: target.valence,
               targetArousal: target.arousal,
-              radius: _radius,
+              radius: modeRadius,
               mode: _moodMode,
             ),
           );
@@ -923,7 +1239,7 @@ class _WaveSettingsSheetState extends State<WaveSettingsSheet> {
           ),
         );
     }
-    Navigator.pop(context);
+    _close(context);
   }
 
   List<Track> _filterTracks(List<Track> tracks) {
@@ -1004,21 +1320,31 @@ class _StartingMoodTile extends StatelessWidget {
   );
 }
 
-Future<MoodPoint?> _openMoodPicker(BuildContext context, MoodPoint? current) =>
-    Navigator.of(context, rootNavigator: true).push<MoodPoint>(
-      MaterialPageRoute(
-        builder: (_) => BlocProvider(
-          create: (_) {
-            final cubit = getIt<MoodMapCubit>()..initialize();
-            if (current != null) {
-              cubit.setTarget(current.valence, current.arousal);
-            }
-            return cubit;
-          },
-          child: const MoodMapPage(pickTarget: true),
-        ),
-      ),
+Future<MoodPoint?> _openMoodPicker(BuildContext context, MoodPoint? current) {
+  if (AppLayout.isDesktopPlatform && GoRouter.maybeOf(context) != null) {
+    return context.pushNamed<MoodPoint>(
+      AppRouterNames.moodMap,
+      queryParameters: const {'pick': '1'},
+      extra: current,
     );
+  }
+
+  Widget buildPicker() => BlocProvider(
+    create: (_) {
+      final cubit = getIt<MoodMapCubit>()..initialize();
+      if (current != null) {
+        cubit.setTarget(current.valence, current.arousal);
+      }
+      return cubit;
+    },
+    child: const MoodMapPage(pickTarget: true),
+  );
+
+  return Navigator.of(
+    context,
+    rootNavigator: true,
+  ).push<MoodPoint>(MaterialPageRoute(builder: (_) => buildPicker()));
+}
 
 class _SelectionRow extends StatelessWidget {
   const _SelectionRow({

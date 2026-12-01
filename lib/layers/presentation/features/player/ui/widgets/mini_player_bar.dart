@@ -13,6 +13,13 @@ class MiniPlayerBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocBuilder<PlayerBloc, PlayerState>(
+      buildWhen: (prev, curr) =>
+          prev.currentTrack != curr.currentTrack ||
+          prev.currentIndex != curr.currentIndex ||
+          prev.queue != curr.queue ||
+          prev.isPlaying != curr.isPlaying ||
+          prev.isShuffleEnabled != curr.isShuffleEnabled ||
+          prev.shuffleIndices != curr.shuffleIndices,
       builder: (context, state) {
         if (state.currentTrack == null) return const SizedBox.shrink();
         return _MiniPlayerContent(state: state);
@@ -82,10 +89,31 @@ class _MiniPlayerLayout extends StatefulWidget {
 
 class _MiniPlayerLayoutState extends State<_MiniPlayerLayout> {
   late final PageController pageController;
+  bool _userDragging = false;
+  int? _animatingTargetPage;
+
+  List<int> _displayOrder(PlayerState state) {
+    final shuffle = state.shuffleIndices;
+    if (state.isShuffleEnabled &&
+        shuffle != null &&
+        shuffle.length == state.queue.length) {
+      return shuffle;
+    }
+    return List<int>.generate(state.queue.length, (i) => i);
+  }
+
+  int _displayPageFor(PlayerState state, List<int> order) {
+    final idx = order.indexOf(state.currentIndex);
+    return idx >= 0 ? idx : 0;
+  }
+
   @override
   void initState() {
     super.initState();
-    pageController = PageController(initialPage: widget.state.currentIndex);
+    final order = _displayOrder(widget.state);
+    pageController = PageController(
+      initialPage: _displayPageFor(widget.state, order),
+    );
   }
 
   @override
@@ -97,21 +125,37 @@ class _MiniPlayerLayoutState extends State<_MiniPlayerLayout> {
   @override
   void didUpdateWidget(covariant _MiniPlayerLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.state.currentIndex != oldWidget.state.currentIndex) {
-      if (pageController.hasClients &&
-          pageController.page?.round() != widget.state.currentIndex) {
-        pageController.animateToPage(
-          widget.state.currentIndex,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeInOut,
-        );
+    final order = _displayOrder(widget.state);
+    final targetPage = _displayPageFor(widget.state, order);
+    if (pageController.hasClients &&
+        !_userDragging &&
+        _animatingTargetPage != targetPage &&
+        pageController.page?.round() != targetPage) {
+      final currentPage = pageController.page?.round() ?? targetPage;
+      if ((currentPage - targetPage).abs() > 1) {
+        _animatingTargetPage = null;
+        pageController.jumpToPage(targetPage);
+      } else {
+        _animatingTargetPage = targetPage;
+        pageController
+            .animateToPage(
+              targetPage,
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeInOut,
+            )
+            .whenComplete(() {
+              if (_animatingTargetPage == targetPage) {
+                _animatingTargetPage = null;
+              }
+            });
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final progress = widget.state.progress;
+    final order = _displayOrder(widget.state);
+    final currentDisplayPage = _displayPageFor(widget.state, order);
     final textScale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(
       1.0,
       1.4,
@@ -121,19 +165,38 @@ class _MiniPlayerLayoutState extends State<_MiniPlayerLayout> {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 100),
       height: height,
-      child: NotificationListener<ScrollEndNotification>(
+      child: NotificationListener<ScrollNotification>(
         onNotification: (notification) {
-          final page = pageController.page?.round();
-          if (page != null && page != widget.state.currentIndex) {
-            context.read<PlayerBloc>().add(PlayerTrackSelected(index: page));
+          if (notification is ScrollStartNotification) {
+            if (notification.dragDetails != null) {
+              _userDragging = true;
+              _animatingTargetPage = null;
+            }
+          } else if (notification is ScrollUpdateNotification &&
+              notification.dragDetails != null) {
+            _userDragging = true;
+          } else if (notification is ScrollEndNotification) {
+            final wasUserSwipe = _userDragging;
+            _userDragging = false;
+            if (wasUserSwipe && pageController.hasClients) {
+              final page = pageController.page?.round();
+              if (page != null &&
+                  page >= 0 &&
+                  page < order.length &&
+                  page != currentDisplayPage) {
+                context.read<PlayerBloc>().add(
+                  PlayerTrackSelected(index: order[page]),
+                );
+              }
+            }
           }
           return false;
         },
         child: PageView.builder(
           controller: pageController,
-          itemCount: widget.state.queue.length,
+          itemCount: order.length,
           itemBuilder: (context, index) {
-            final track = widget.state.queue[index];
+            final track = widget.state.queue[order[index]];
 
             return GestureDetector(
               onTap: () {
@@ -169,7 +232,11 @@ class _MiniPlayerLayoutState extends State<_MiniPlayerLayout> {
                       top: 0,
                       left: 0,
                       right: 0,
-                      child: ProgressLine(progress: progress),
+                      child: BlocSelector<PlayerBloc, PlayerState, double>(
+                        selector: (state) => state.progress.clamp(0.0, 1.0),
+                        builder: (context, progress) =>
+                            ProgressLine(progress: progress),
+                      ),
                     ),
 
                     Padding(

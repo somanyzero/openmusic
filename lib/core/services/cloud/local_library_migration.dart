@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:owlsonic/core/services/cloud/cloud_import_service.dart';
+import 'package:owlsonic/core/services/ingestion/contribution_eligibility.dart';
 import 'package:owlsonic/layers/data/repositories/cloud_upload_store.dart';
 import 'package:owlsonic/layers/domain/entities/cloud/cloud_upload.dart';
 import 'package:owlsonic/core/utils/app_logger.dart';
@@ -75,9 +77,13 @@ class LocalLibraryMigration {
     if (track.source.type == SourceType.owlsonic || track.filePath == null) {
       return null;
     }
-    final audioPath = p.join(_appDir, track.filePath);
+    final audioPath = _appDir.isEmpty
+        ? track.filePath!
+        : p.join(_appDir, track.filePath);
     if (!await File(audioPath).exists()) return null;
     final artwork = await _artworkFile(track);
+    final claim = checkContribution(track).claim;
+    final durationMs = track.duration.inMilliseconds;
     return CloudImportSource(
       key: track.id,
       audioPath: audioPath,
@@ -89,7 +95,10 @@ class LocalLibraryMigration {
       artworkPath: artwork,
       contentIdentity: track.contentIdentity,
       sourceTrackId: track.id,
-      sourceProvider: communityProviderFor(track.source.type),
+      sourceProvider:
+          claim?.provider ?? communityProviderFor(track.source.type),
+      providerTrackId: claim?.providerTrackId,
+      providerDurationMs: claim != null && durationMs > 0 ? durationMs : null,
     );
   }
 
@@ -228,30 +237,57 @@ class LocalLibraryMigration {
 
   Future<MigrationProgress> run({
     void Function(MigrationProgress progress)? onProgress,
-  }) async {
-    final sources = await candidates();
-    var done = 0;
-    var failed = 0;
-    final results = await _importer.importAll(
-      sources,
-      onUpdate: (_, state) {
-        if (!state.isTerminal) return;
-        if (state.phase == CloudUploadPhase.succeeded) done++;
-        if (state.phase == CloudUploadPhase.failed) failed++;
-        onProgress?.call(
-          MigrationProgress(total: sources.length, done: done, failed: failed),
+  }) {
+    final completer = Completer<MigrationProgress>();
+    _serial = _serial.then((_) async {
+      try {
+        final sources = await candidates();
+        if (sources.isEmpty) {
+          const empty = MigrationProgress(total: 0, done: 0, failed: 0);
+          onProgress?.call(empty);
+          completer.complete(empty);
+          return;
+        }
+        final terminalByKey = <String, CloudUploadPhase>{};
+        final results = await _importer.importAll(
+          sources,
+          onUpdate: (key, state) {
+            if (!state.isTerminal) {
+              terminalByKey.remove(key);
+              return;
+            }
+            terminalByKey[key] = state.phase;
+            final done = terminalByKey.values
+                .where((phase) => phase == CloudUploadPhase.succeeded)
+                .length;
+            final failed = terminalByKey.values
+                .where((phase) => phase == CloudUploadPhase.failed)
+                .length;
+            onProgress?.call(
+              MigrationProgress(
+                total: sources.length,
+                done: done,
+                failed: failed,
+              ),
+            );
+          },
         );
-      },
-    );
-    return MigrationProgress(
-      total: sources.length,
-      done: results.values
-          .where((state) => state.phase == CloudUploadPhase.succeeded)
-          .length,
-      failed: results.values
-          .where((state) => state.phase == CloudUploadPhase.failed)
-          .length,
-    );
+        completer.complete(
+          MigrationProgress(
+            total: sources.length,
+            done: results.values
+                .where((state) => state.phase == CloudUploadPhase.succeeded)
+                .length,
+            failed: results.values
+                .where((state) => state.phase == CloudUploadPhase.failed)
+                .length,
+          ),
+        );
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
   }
 
   void stop() => _importer.stop();

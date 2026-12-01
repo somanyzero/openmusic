@@ -1,0 +1,99 @@
+{
+  "events": [
+    {
+      "created_at": "<timestamp>",
+      "entity_id": "<uuid-1>",
+      "id": "<cursor>",
+      "payload": {
+        "added_at": "<timestamp>",
+        "album_title": "Album",
+        "artist_name": "Artist",
+        "artwork_url": "https://img.example.com/a.jpg",
+        "duration_ms": 200000,
+        "favorite": false,
+        "item_id": "<uuid-1>",
+        "provider": "spotify",
+        "provider_track_id": "sp-0001",
+        "title": "Song",
+        "updated_at": "<timestamp>"
+      },
+      "type": "library.external.upsert",
+      "version": 1
+    },
+    {
+      "created_at": "<timestamp>",
+      "entity_id": "<uuid-2>",
+      "id": "<cursor>",
+      "payload": {
+        "created_at": "<timestamp>",
+        "name": "Road trip",
+        "playlist_id": "<uuid-2>",
+        "updated_at": "<timestamp>"
+      },
+      "type": "playlist.upsert",
+      "version": 1
+    },
+    {
+      "created_at": "<timestamp>",
+      "entity_id": "<uuid-2>",
+      "id": "<cursor>",
+      "payload": {
+        "items": [],
+        "playlist_id": "<uuid-2>",
+        "updated_at": "<timestamp>"
+      },
+      "type": "playlist.items",
+      "version": 1
+    },
+    {
+      "created_at": "<timestamp>",
+      "entity_id": "<uuid-2>",
+      "id": "<cursor>",
+      "payload": {
+        "items": [
+          {
+            "item_id": "<uuid-3>",
+            "position": 0,
+            "track_id": "<uuid-4>"
+          }
+        ],
+        "playlist_id": "<uuid-2>",
+        "updated_at": "<timestamp>"
+      },
+      "type": "playlist.items",
+      "version": 1
+    },
+    {
+      "created_at": "<timestamp>",
+      "entity_id": "<uuid-2>",
+      "id": "<cursor>",
+      "payload": {
+        "items": [
+          {
+            "item_id": "<uuid-3>",
+            "position": 0,
+            "ref": {
+              "kind": "track",
+              "track_id": "<uuid-4>"
+            }
+          },
+          {
+            "item_id": "<uuid-5>",
+            "position": 1,
+            "ref": {
+              "external_item_id": "<uuid-1>",
+              "kind": "external"
+            }
+          }
+        ],
+        "playlist_id": "<uuid-2>",
+        "updated_at": "<timestamp>"
+      },
+      "type": "playlist.items",
+      "version": 2
+    }
+  ],
+  "has_more": false,
+  "mode": "delta",
+  "next_cursor": "<cursor>"
+}

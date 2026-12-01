@@ -129,7 +129,8 @@ class CloudStatusCubit extends Cubit<CloudStatusState> {
         sync.lastSyncedAt == null && sync.phase != CloudSyncPhase.failed;
     final kind = switch (sync.phase) {
       CloudSyncPhase.failed =>
-        (sync.lastErrorCode ?? '').startsWith('network')
+        (sync.lastErrorCode ?? '').startsWith('network') ||
+                sync.lastErrorCode == 'timeout'
             ? CloudStatusKind.offline
             : CloudStatusKind.failed,
       _ when pendingUploads > 0 => CloudStatusKind.uploading,

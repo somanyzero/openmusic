@@ -4,6 +4,7 @@ import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/ui/desktop/import_files_tab.dart';
 import 'package:owlsonic/layers/presentation/features/import_music/ui/desktop/import_link_tab.dart';
+import 'package:owlsonic/layers/presentation/features/settings/ui/connected_accounts/connected_services_section.dart';
 
 /// Desktop Import Music screen: FILES and LINK are separate modes, and
 /// progress / results stay on the page instead of in sheets or snackbars.
@@ -33,6 +34,8 @@ class _DesktopImportWorkspaceState extends State<DesktopImportWorkspace> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(context.tr('import.title'), style: AppText.display2),
+                  const SizedBox(height: 14),
+                  const ConnectedServicesImportBanner(),
                   const SizedBox(height: 16),
                   Row(
                     children: [

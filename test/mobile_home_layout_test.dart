@@ -210,7 +210,9 @@ void main() {
     await pumpHome(tester, tracks: library, history: library.take(3).toList());
     expect(find.text('CONTINUE LISTENING'), findsNothing);
     expect(find.byKey(const ValueKey('home-continue-listening')), findsNothing);
-    // History stays reachable from Home.
+    // History stays reachable from Home (below the Explore music entry).
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -300));
+    await tester.pump();
     expect(find.text('History'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -294,7 +296,8 @@ void main() {
         ],
       );
       expect(find.text('Your music, rediscovered.'), findsNothing);
-      expect(find.byKey(const ValueKey('desktop-library-panel')), findsOne);
+      expect(find.byKey(const ValueKey('wave-card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('desktop-library-panel')), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
       debugDefaultTargetPlatformOverride = null;

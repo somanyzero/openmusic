@@ -49,7 +49,9 @@ final class AddTrackSuccess extends AddTrackState {
   List<Object?> get props => [
     track,
     result.addedTracks,
+    result.existingTrackIds,
     result.failures,
+    result.playlistFailure,
     resolved,
   ];
 }
@@ -57,8 +59,9 @@ final class AddTrackSuccess extends AddTrackState {
 final class AddTrackError extends AddTrackState {
   final UiError error;
   final TrackPreview? preview;
-  const AddTrackError(this.error, {this.preview});
+  final ResolvedTrackInput? resolved;
+  const AddTrackError(this.error, {this.preview, this.resolved});
 
   @override
-  List<Object?> get props => [error, preview];
+  List<Object?> get props => [error, preview, resolved];
 }

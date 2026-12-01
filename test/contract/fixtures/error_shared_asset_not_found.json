@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "SHARED_ASSET_NOT_FOUND",
+    "message": "Shared asset not found or not available",
+    "request_id": "<uuid-2>",
+    "retryable": false
+  }
+}

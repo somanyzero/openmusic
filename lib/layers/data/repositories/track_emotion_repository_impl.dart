@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
@@ -200,8 +201,18 @@ class TrackEmotionRepositoryImpl implements TrackEmotionRepository {
   }
 
   @override
-  Stream<void> watchChanges() =>
-      database.select(database.trackEmotionAnalysisTable).watch().map((_) {});
+  Stream<void> watchChanges() => Stream.multi((controller) {
+    final sub = database
+        .tableUpdates(
+          TableUpdateQuery.onTable(database.trackEmotionAnalysisTable),
+        )
+        .listen(
+          (_) => controller.add(null),
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+    controller.onCancel = sub.cancel;
+  }, isBroadcast: true);
 
   Future<TrackEmotionAnalysisTableData?> _findRow({
     required String trackId,

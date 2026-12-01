@@ -142,11 +142,31 @@ class TrackTemporalEmbeddingRepositoryImpl
                   table.provider.equals(provider.name),
             ))
             .get();
-    final result = <TrackTemporalEmbedding>[];
-    for (final row in rows) {
-      result.add(await _load(row));
+    if (rows.isEmpty) return const [];
+
+    final segmentsByParent =
+        <String, List<TrackTemporalEmbeddingSegmentTableData>>{};
+    const chunkSize = 450;
+    for (var i = 0; i < rows.length; i += chunkSize) {
+      final end = (i + chunkSize < rows.length) ? i + chunkSize : rows.length;
+      final ids = [for (var j = i; j < end; j++) rows[j].id];
+      final segRows =
+          await (database.select(database.trackTemporalEmbeddingSegmentTable)
+                ..where((t) => t.temporalEmbeddingId.isIn(ids))
+                ..orderBy([
+                  (t) => OrderingTerm.asc(t.temporalEmbeddingId),
+                  (t) => OrderingTerm.asc(t.segmentIndex),
+                ]))
+              .get();
+      for (final seg in segRows) {
+        segmentsByParent.putIfAbsent(seg.temporalEmbeddingId, () => []).add(seg);
+      }
     }
-    return result;
+
+    return [
+      for (final row in rows)
+        _mapTemporal(row, segmentsByParent[row.id] ?? const []),
+    ];
   }
 
   Future<TrackTemporalEmbedding> _load(
@@ -157,6 +177,13 @@ class TrackTemporalEmbeddingRepositoryImpl
               ..where((table) => table.temporalEmbeddingId.equals(row.id))
               ..orderBy([(table) => OrderingTerm.asc(table.segmentIndex)]))
             .get();
+    return _mapTemporal(row, segmentRows);
+  }
+
+  static TrackTemporalEmbedding _mapTemporal(
+    TrackTemporalEmbeddingTableData row,
+    List<TrackTemporalEmbeddingSegmentTableData> segmentRows,
+  ) {
     return TrackTemporalEmbedding(
       id: row.id,
       trackId: row.trackId,

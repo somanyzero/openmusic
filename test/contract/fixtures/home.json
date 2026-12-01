@@ -1,0 +1,100 @@
+{
+  "generated_at": "<timestamp>",
+  "sections": [
+    {
+      "chart": null,
+      "id": "continue_listening",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "recent_library",
+      "items": [
+        {
+          "artists": [
+            "Artist"
+          ],
+          "availability": "unknown",
+          "chart": null,
+          "duration_ms": 200000,
+          "has_artwork": true,
+          "item_ref": {
+            "id": "<uuid-1>",
+            "kind": "external"
+          },
+          "provider_hint": null,
+          "reason": null,
+          "title": "Song"
+        },
+        {
+          "artists": [
+            "Canonical Artist"
+          ],
+          "availability": "cloud_member",
+          "chart": null,
+          "duration_ms": 2000,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-4>",
+            "kind": "track"
+          },
+          "provider_hint": null,
+          "reason": null,
+          "title": "Cloud Song"
+        }
+      ],
+      "next_cursor": null,
+      "status": "ok"
+    },
+    {
+      "chart": null,
+      "id": "shared_new",
+      "items": [
+        {
+          "artists": [
+            "a"
+          ],
+          "availability": "shared_ready",
+          "chart": null,
+          "duration_ms": null,
+          "has_artwork": false,
+          "item_ref": {
+            "id": "<uuid-6>",
+            "kind": "shared_asset"
+          },
+          "provider_hint": {
+            "provider": "fixture",
+            "provider_track_id": "fx-handoff"
+          },
+          "reason": null,
+          "title": "t"
+        }
+      ],
+      "next_cursor": null,
+      "status": "ok"
+    },
+    {
+      "chart": null,
+      "id": "recommended",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    },
+    {
+      "chart": null,
+      "id": "popular",
+      "items": [],
+      "next_cursor": null,
+      "status": "empty"
+    }
+  ],
+  "wave": {
+    "modes": {
+      "balanced": true,
+      "discover": true,
+      "my_library": true
+    }
+  }
+}

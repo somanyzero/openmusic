@@ -1,6 +1,5 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/utils/locale_keys.dart';
@@ -218,8 +217,7 @@ class _SnackBarContent extends StatelessWidget {
               children: [
                 Text(
                   message,
-                  style: GoogleFonts.figtree(
-                    fontSize: 13,
+                  style: AppText.bodyM.copyWith(
                     fontWeight: FontWeight.w500,
                     color: AppColors.text,
                   ),
@@ -228,10 +226,7 @@ class _SnackBarContent extends StatelessWidget {
                   const SizedBox(height: 1),
                   Text(
                     subtitle!,
-                    style: GoogleFonts.figtree(
-                      fontSize: 11,
-                      color: AppColors.muted,
-                    ),
+                    style: AppText.bodyXS,
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                   ),

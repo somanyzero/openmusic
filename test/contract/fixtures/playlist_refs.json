@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "album_title": "Canonical Album",
+      "artist_name": "Canonical Artist",
+      "available": true,
+      "id": "<uuid-3>",
+      "position": 0,
+      "ref": {
+        "external_item_id": null,
+        "kind": "track",
+        "track_id": "<uuid-4>"
+      },
+      "title": "Cloud Song"
+    },
+    {
+      "album_title": "Album",
+      "artist_name": "Artist",
+      "available": true,
+      "id": "<uuid-5>",
+      "position": 1,
+      "ref": {
+        "external_item_id": "<uuid-1>",
+        "kind": "external",
+        "track_id": null
+      },
+      "title": "Song"
+    }
+  ],
+  "playlist_id": "<uuid-2>"
+}

@@ -35,6 +35,7 @@ class TrackDto extends Equatable {
     this.mediaSourceType,
     this.mediaSourceId,
     this.mediaSourceUrl,
+    this.likeLevel = 0,
   });
 
   final String id;
@@ -54,6 +55,7 @@ class TrackDto extends Equatable {
   final String? mediaSourceType;
   final String? mediaSourceId;
   final String? mediaSourceUrl;
+  final int likeLevel;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -73,6 +75,7 @@ class TrackDto extends Equatable {
     'mediaSourceType': mediaSourceType,
     'mediaSourceId': mediaSourceId,
     'mediaSourceUrl': mediaSourceUrl,
+    'likeLevel': likeLevel,
   };
 
   factory TrackDto.fromJson(Map<String, dynamic> json) {
@@ -106,6 +109,7 @@ class TrackDto extends Equatable {
       mediaSourceType: json['mediaSourceType'] as String?,
       mediaSourceId: json['mediaSourceId'] as String?,
       mediaSourceUrl: json['mediaSourceUrl'] as String?,
+      likeLevel: json['likeLevel'] as int? ?? 0,
     );
   }
 
@@ -140,5 +144,6 @@ class TrackDto extends Equatable {
     mediaSourceType,
     mediaSourceId,
     mediaSourceUrl,
+    likeLevel,
   ];
 }

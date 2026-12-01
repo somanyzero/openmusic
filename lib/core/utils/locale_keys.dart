@@ -140,6 +140,7 @@ abstract class LocaleKeys {
   static const errorRateLimited = 'errors.rateLimited';
   static const errorUnsupportedLink = 'errors.unsupportedLink';
   static const errorUnsupportedMedia = 'errors.unsupportedMedia';
+  static const errorSoundcloudUnavailable = 'errors.soundcloudUnavailable';
   static const errorUnreadable = 'errors.unreadable';
   static const errorNotFound = 'errors.notFound';
   static const errorNoTracks = 'errors.noTracks';

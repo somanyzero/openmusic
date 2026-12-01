@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "CLIENT_UPGRADE_REQUIRED",
+    "message": "This playlist contains items that need an updated app to edit",
+    "request_id": "<uuid-8>",
+    "retryable": false
+  }
+}

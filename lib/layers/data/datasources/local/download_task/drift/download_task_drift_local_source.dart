@@ -129,14 +129,18 @@ RETURNING
     required String ownerId,
     required DateTime leaseUntil,
   }) async {
-    final affected =
-        await (database.update(database.downloadTaskTable)..where(
-              (t) =>
-                  t.trackId.equals(trackId) &
-                  t.status.equals(DownloadStatus.downloading.name) &
-                  t.leaseOwner.equals(ownerId),
-            ))
-            .write(DownloadTaskTableCompanion(leaseUntil: Value(leaseUntil)));
+    final affected = await database.customUpdate(
+      'UPDATE download_task_table SET lease_until = ? '
+      'WHERE track_id = ? AND status = ? AND lease_owner = ?',
+      variables: [
+        Variable<DateTime>(leaseUntil),
+        Variable<String>(trackId),
+        Variable<String>(DownloadStatus.downloading.name),
+        Variable<String>(ownerId),
+      ],
+      updates: const {},
+      updateKind: UpdateKind.update,
+    );
     return affected == 1;
   }
 

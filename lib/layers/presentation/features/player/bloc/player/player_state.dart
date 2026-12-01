@@ -6,6 +6,10 @@ class PlayerState extends Equatable {
   final Track? currentTrack;
   final List<Track> queue;
   final List<QueueEntryProvenance> queueProvenance;
+
+  /// Stable id of each queue slot, parallel to [queue]. The same track can
+  /// occupy several slots; reordering and shuffling keep each slot's id.
+  final List<String> queueItemIds;
   final int currentIndex;
   final bool isPlaying;
   final double volume;
@@ -38,6 +42,7 @@ class PlayerState extends Equatable {
     WaveContinuationStatus? waveContinuationStatus,
     bool? isWaveGenerating,
     List<QueueEntryProvenance>? queueProvenance,
+    List<String>? queueItemIds,
   }) : waveContinuationStatus =
            waveContinuationStatus ??
            (isWaveGenerating == true
@@ -50,6 +55,9 @@ class PlayerState extends Equatable {
        queueProvenance = List.unmodifiable(
          queueProvenance ??
              List.filled(queue.length, const QueueEntryProvenance.manual()),
+       ),
+       queueItemIds = List.unmodifiable(
+         queueItemIds ?? _placeholderSlotIds(queue.length),
        ) {
     if (this.queueProvenance.length != this.queue.length) {
       throw ArgumentError(
@@ -57,7 +65,45 @@ class PlayerState extends Equatable {
         '(${this.queueProvenance.length} != ${this.queue.length})',
       );
     }
+    if (this.queueItemIds.length != this.queue.length) {
+      throw ArgumentError(
+        'queueItemIds length must match queue length '
+        '(${this.queueItemIds.length} != ${this.queue.length})',
+      );
+    }
   }
+
+  const PlayerState._raw({
+    required this.currentTrack,
+    required this.queue,
+    required this.queueProvenance,
+    required this.queueItemIds,
+    required this.currentIndex,
+    required this.isPlaying,
+    required this.volume,
+    required this.isLoading,
+    required this.position,
+    required this.duration,
+    required this.isShuffleEnabled,
+    required this.loopMode,
+    required this.shuffleIndices,
+    required this.error,
+    required this.isRestoring,
+    required this.waveSession,
+    required this.waveContinuationStatus,
+  });
+
+  /// Ids for a queue whose slots were not given any. Real queues always get
+  /// theirs from the bloc; this keeps hand-built states valid.
+  static List<String> _placeholderSlotIds(int length) => [
+    for (var index = 0; index < length; index++) 'slot-$index',
+  ];
+
+  /// The slot being played, or null when there is no queue.
+  String? get currentQueueItemId =>
+      currentIndex >= 0 && currentIndex < queueItemIds.length
+      ? queueItemIds[currentIndex]
+      : null;
 
   bool get isWaveActive => waveSession != null;
 
@@ -122,34 +168,36 @@ class PlayerState extends Equatable {
     return position < 0 ? currentIndex : position;
   }
 
-  double get progress => duration.inMilliseconds == 0
+  double get progress => duration.inMilliseconds <= 0
       ? 0
-      : position.inMilliseconds / duration.inMilliseconds;
+      : (position.inMilliseconds / duration.inMilliseconds).clamp(0.0, 1.0);
 
   @override
   List<Object?> get props => [
-    currentTrack,
-    queue,
-    queueProvenance,
-    currentIndex,
-    isPlaying,
-    volume,
-    isLoading,
     position,
     duration,
+    isPlaying,
+    currentIndex,
+    isLoading,
+    volume,
     isShuffleEnabled,
     loopMode,
-    shuffleIndices,
-    error,
     isRestoring,
-    waveSession,
     waveContinuationStatus,
+    currentTrack,
+    error,
+    waveSession,
+    shuffleIndices,
+    queue,
+    queueProvenance,
+    queueItemIds,
   ];
 
   PlayerState copyWith({
     Object? currentTrack = _unset,
     List<Track>? queue,
     List<QueueEntryProvenance>? queueProvenance,
+    List<String>? queueItemIds,
     int? currentIndex,
     bool? isPlaying,
     double? volume,
@@ -165,21 +213,60 @@ class PlayerState extends Equatable {
     WaveContinuationStatus? waveContinuationStatus,
     bool? isWaveGenerating,
   }) {
-    final nextQueue = queue ?? this.queue;
-    final nextProvenance =
-        queueProvenance ??
-        (queue == null
-            ? this.queueProvenance
-            : List.filled(
-                nextQueue.length,
-                const QueueEntryProvenance.manual(),
-              ));
-    return PlayerState(
+    final nextQueue = queue == null ? this.queue : List<Track>.unmodifiable(queue);
+    final nextProvenance = queueProvenance != null
+        ? List<QueueEntryProvenance>.unmodifiable(queueProvenance)
+        : (queue == null
+              ? this.queueProvenance
+              : List<QueueEntryProvenance>.unmodifiable(
+                  List.filled(
+                    nextQueue.length,
+                    const QueueEntryProvenance.manual(),
+                  ),
+                ));
+    final nextItemIds = queueItemIds != null
+        ? List<String>.unmodifiable(queueItemIds)
+        : (queue == null
+              ? this.queueItemIds
+              : List<String>.unmodifiable(_placeholderSlotIds(nextQueue.length)));
+    if (nextProvenance.length != nextQueue.length) {
+      throw ArgumentError(
+        'queueProvenance length must match queue length '
+        '(${nextProvenance.length} != ${nextQueue.length})',
+      );
+    }
+    if (nextItemIds.length != nextQueue.length) {
+      throw ArgumentError(
+        'queueItemIds length must match queue length '
+        '(${nextItemIds.length} != ${nextQueue.length})',
+      );
+    }
+    final nextWaveSession = identical(waveSession, _unset)
+        ? this.waveSession
+        : waveSession as WaveSession?;
+    final nextWaveStatus =
+        waveContinuationStatus ??
+        (isWaveGenerating == true
+            ? WaveContinuationStatus.generating
+            : isWaveGenerating == false
+            ? (nextWaveSession == null
+                  ? WaveContinuationStatus.inactive
+                  : WaveContinuationStatus.ready)
+            : null) ??
+        (identical(waveSession, _unset)
+            ? this.waveContinuationStatus
+            : waveSession == null
+            ? WaveContinuationStatus.inactive
+            : this.waveSession == null
+            ? WaveContinuationStatus.ready
+            : this.waveContinuationStatus);
+    return PlayerState._raw(
       currentTrack: identical(currentTrack, _unset)
           ? this.currentTrack
           : currentTrack as Track?,
       queue: nextQueue,
       queueProvenance: nextProvenance,
+      queueItemIds: nextItemIds,
       currentIndex: currentIndex ?? this.currentIndex,
       isPlaying: isPlaying ?? this.isPlaying,
       volume: volume ?? this.volume,
@@ -193,29 +280,8 @@ class PlayerState extends Equatable {
           : shuffleIndices as List<int>?,
       error: identical(error, _unset) ? this.error : error as UiError?,
       isRestoring: isRestoring ?? this.isRestoring,
-      waveSession: identical(waveSession, _unset)
-          ? this.waveSession
-          : waveSession as WaveSession?,
-      waveContinuationStatus:
-          waveContinuationStatus ??
-          (isWaveGenerating == true
-              ? WaveContinuationStatus.generating
-              : isWaveGenerating == false
-              ? (identical(waveSession, _unset)
-                    ? (this.waveSession == null
-                          ? WaveContinuationStatus.inactive
-                          : WaveContinuationStatus.ready)
-                    : waveSession == null
-                    ? WaveContinuationStatus.inactive
-                    : WaveContinuationStatus.ready)
-              : null) ??
-          (identical(waveSession, _unset)
-              ? this.waveContinuationStatus
-              : waveSession == null
-              ? WaveContinuationStatus.inactive
-              : this.waveSession == null
-              ? WaveContinuationStatus.ready
-              : this.waveContinuationStatus),
+      waveSession: nextWaveSession,
+      waveContinuationStatus: nextWaveStatus,
     );
   }
 }

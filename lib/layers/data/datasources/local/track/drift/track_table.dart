@@ -17,6 +17,7 @@ class TrackTable extends Table {
   TextColumn get trackDescriptorJson => text().nullable()();
   IntColumn get audioRevision => integer().withDefault(const Constant(0))();
   IntColumn get metadataRevision => integer().withDefault(const Constant(0))();
+  IntColumn get likeLevel => integer().withDefault(const Constant(0))();
 
   @override
   Set<Column> get primaryKey => {id};

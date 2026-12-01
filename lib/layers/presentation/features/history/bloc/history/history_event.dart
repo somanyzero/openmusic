@@ -20,6 +20,9 @@ class RefreshHistoryEvent extends HistoryEvent {
   /// [quiet] refreshes in place (no loading state), e.g. after sync.
   const RefreshHistoryEvent({this.quiet = false});
   final bool quiet;
+
+  @override
+  List<Object?> get props => [quiet];
 }
 
 class ClearHistoryEvent extends HistoryEvent {

@@ -39,13 +39,14 @@ class FakeReply {
     bool retryable = false,
     String requestId = 'req-1',
     Map<String, List<String>> headers = const {},
+    List<Object?> details = const [],
   }) => FakeReply(status, {
     'error': {
       'code': code,
       'message': 'Server said $code',
       'retryable': retryable,
       'request_id': requestId,
-      'details': [],
+      'details': details,
     },
   }, headers);
 }
@@ -89,6 +90,16 @@ class FakeOwlSonicBackend implements HttpClientAdapter {
         },
       };
       await requestStream?.drain<void>();
+    } else if (requestStream != null &&
+        '${options.headers['Content-Type']}'.startsWith(
+          'application/octet-stream',
+        )) {
+      // A raw upload: keep the bytes so tests can check what was sent.
+      final received = BytesBuilder(copy: false);
+      await for (final chunk in requestStream) {
+        received.add(chunk);
+      }
+      body = received.takeBytes();
     }
     final request = RecordedRequest(
       options.method,

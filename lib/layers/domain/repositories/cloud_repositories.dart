@@ -51,6 +51,55 @@ abstract interface class CloudLibraryRepository {
   Future<SignedUrl> artworkUrl(String trackId);
 }
 
+class ProviderBatchClaimCandidate {
+  const ProviderBatchClaimCandidate({
+    required this.clientRef,
+    required this.trackId,
+    required this.provider,
+    required this.providerTrackId,
+    required this.title,
+    this.artistName,
+    this.albumTitle,
+    this.durationMs,
+    this.year,
+    this.favorite = false,
+  });
+
+  final String clientRef;
+  final String trackId;
+  final String provider;
+  final String providerTrackId;
+  final String title;
+  final String? artistName;
+  final String? albumTitle;
+  final int? durationMs;
+  final int? year;
+  final bool favorite;
+}
+
+abstract interface class CloudProviderClaimRepository {
+  /// Attaches already-verified shared pool audio for `(provider, providerTrackId)`
+  /// directly to the caller's library (`0` bytes uploaded). Returns `null` when
+  /// the server does not hold verified audio yet (`upload_required`) or when an
+  /// older backend does not expose `/v1/library/claim-provider` (`404`).
+  Future<CloudLibraryItem?> claimProviderTrack({
+    required String trackId,
+    required String provider,
+    required String providerTrackId,
+    required String title,
+    String? artistName,
+    String? albumTitle,
+    int? year,
+  });
+
+  /// Batch-claims up to hundreds of tracks against `/v1/library/claim-batch`,
+  /// returning a map from `clientRef` to claimed [CloudLibraryItem]. Gracefully
+  /// returns an empty map when the server returns `404` or has no matches.
+  Future<Map<String, CloudLibraryItem>> claimBatch(
+    List<ProviderBatchClaimCandidate> items,
+  ) async => const {};
+}
+
 abstract interface class CloudPlaylistRepository {
   Future<CloudPage<CloudPlaylistSummary>> list({String? cursor, int? limit});
   Future<CloudPlaylist> create({required String id, required String name});

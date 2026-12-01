@@ -4,13 +4,15 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:owlsonic/core/layout/app_layout.dart';
 import 'package:owlsonic/core/themes/app_theme.dart';
 import 'package:owlsonic/layers/domain/repositories/audio_player_port.dart';
+import 'package:owlsonic/layers/presentation/features/artist_catalog/ui/artist_catalog_screen.dart';
 import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/player/ui/widgets/progress_line.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/cached_image.dart';
 import 'package:owlsonic/layers/presentation/shared/widgets/owlsonic_glyph.dart';
+import 'package:owlsonic/layers/presentation/shared/widgets/track_like_button.dart';
 
-/// Persistent playback bar: track on the left, transport + seek in the centre,
-/// queue + volume on the right.
+/// Persistent playback bar: track + like on the left, transport + seek in the
+/// centre, lyrics + queue + volume on the right.
 class DesktopPlayerBar extends StatelessWidget {
   const DesktopPlayerBar({
     super.key,
@@ -19,6 +21,8 @@ class DesktopPlayerBar extends StatelessWidget {
     required this.contextOpen,
     required this.onToggleSidebar,
     required this.sidebarOpen,
+    this.onToggleLyrics,
+    this.lyricsOpen = false,
   });
 
   final VoidCallback onOpenPlayer;
@@ -26,9 +30,20 @@ class DesktopPlayerBar extends StatelessWidget {
   final bool contextOpen;
   final VoidCallback onToggleSidebar;
   final bool sidebarOpen;
+  final VoidCallback? onToggleLyrics;
+  final bool lyricsOpen;
 
   @override
   Widget build(BuildContext context) => BlocBuilder<PlayerBloc, PlayerState>(
+    buildWhen: (prev, curr) =>
+        prev.currentTrack != curr.currentTrack ||
+        prev.isPlaying != curr.isPlaying ||
+        prev.isLoading != curr.isLoading ||
+        prev.isShuffleEnabled != curr.isShuffleEnabled ||
+        prev.loopMode != curr.loopMode ||
+        prev.hasPrev != curr.hasPrev ||
+        prev.hasNext != curr.hasNext ||
+        prev.volume != curr.volume,
     builder: (context, state) {
       final track = state.currentTrack;
       final bloc = context.read<PlayerBloc>();
@@ -48,12 +63,12 @@ class DesktopPlayerBar extends StatelessWidget {
                       context.tr('player.nothingPlaying'),
                       style: AppText.bodyXS,
                     )
-                  : InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: onOpenPlayer,
-                      child: Row(
-                        children: [
-                          ClipRRect(
+                  : Row(
+                      children: [
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: onOpenPlayer,
+                          child: ClipRRect(
                             borderRadius: BorderRadius.circular(6),
                             child: CachedImage(
                               url: track.imageUrl,
@@ -64,29 +79,41 @@ class DesktopPlayerBar extends StatelessWidget {
                               ),
                             ),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              InkWell(
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: onOpenPlayer,
+                                child: Text(
                                   track.title,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: AppText.bodyL,
                                 ),
-                                Text(
-                                  track.artists.map((a) => a.name).join(', '),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.bodyXS,
+                              ),
+                              if (track.artists.isNotEmpty)
+                                _HoverArtistLink(
+                                  label: track.artists
+                                      .map((a) => a.name)
+                                      .join(', '),
+                                  onTap: () =>
+                                      openArtistForTrack(context, track),
                                 ),
-                              ],
-                            ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 4),
+                        TrackLikeButton(
+                          key: ValueKey('player-bar-like-${track.id}'),
+                          track: track,
+                          iconSize: 18,
+                        ),
+                      ],
                     ),
             ),
             Expanded(
@@ -116,18 +143,36 @@ class DesktopPlayerBar extends StatelessWidget {
                                 : null,
                             size: 22,
                           ),
-                          _button(
-                            state.isPlaying
-                                ? Icons.pause_circle_filled_rounded
-                                : Icons.play_circle_fill_rounded,
-                            state.isPlaying
-                                ? context.tr('player.pause')
-                                : context.tr('player.play'),
-                            track == null
-                                ? null
-                                : () => bloc.add(PlayerPlayPauseToggled()),
-                            size: 34,
-                            prominent: true,
+                          Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              _button(
+                                state.isPlaying
+                                    ? Icons.pause_circle_filled_rounded
+                                    : Icons.play_circle_fill_rounded,
+                                state.isPlaying
+                                    ? context.tr('player.pause')
+                                    : context.tr('player.play'),
+                                track == null
+                                    ? null
+                                    : () => bloc.add(PlayerPlayPauseToggled()),
+                                size: 34,
+                                prominent: true,
+                              ),
+                              if (state.isLoading && track != null)
+                                const IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: SizedBox(
+                                      width: 36,
+                                      height: 36,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppColors.accent,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                           _button(
                             Icons.skip_next_rounded,
@@ -151,45 +196,7 @@ class DesktopPlayerBar extends StatelessWidget {
                           ),
                         ],
                       ),
-                      Row(
-                        children: [
-                          SizedBox(
-                            width: 40,
-                            child: Text(
-                              _format(state.position),
-                              style: AppText.bodyXS,
-                            ),
-                          ),
-                          Expanded(
-                            child: SizedBox(
-                              height: 14,
-                              child: ProgressLine(
-                                progress: state.progress.clamp(0.0, 1.0),
-                                onSeek: track == null
-                                    ? null
-                                    : (progress) => bloc.add(
-                                        PlayerSeeked(
-                                          Duration(
-                                            milliseconds:
-                                                (state.duration.inMilliseconds *
-                                                        progress)
-                                                    .round(),
-                                          ),
-                                        ),
-                                      ),
-                              ),
-                            ),
-                          ),
-                          SizedBox(
-                            width: 40,
-                            child: Text(
-                              _format(state.duration),
-                              textAlign: TextAlign.end,
-                              style: AppText.bodyXS,
-                            ),
-                          ),
-                        ],
-                      ),
+                      const _DesktopSeekRow(),
                     ],
                   ),
                 ),
@@ -200,6 +207,27 @@ class DesktopPlayerBar extends StatelessWidget {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  if (onToggleLyrics != null)
+                    IconButton(
+                      key: const ValueKey('player-bar-lyrics-toggle'),
+                      tooltip: context.tr('lyrics.title'),
+                      onPressed: onToggleLyrics,
+                      icon: Icon(
+                        Icons.lyrics_outlined,
+                        size: 19,
+                        color: lyricsOpen ? AppColors.accent : AppColors.textSub,
+                      ),
+                    ),
+                  IconButton(
+                    tooltip: context.tr('player.queueToggle'),
+                    onPressed: onToggleContext,
+                    icon: OwlSonicGlyph(
+                      type: OwlSonicGlyphType.queue,
+                      color: contextOpen && !lyricsOpen
+                          ? AppColors.text
+                          : AppColors.textSub,
+                    ),
+                  ),
                   IconButton(
                     tooltip: context.tr('player.sidebarToggle'),
                     onPressed: onToggleSidebar,
@@ -207,14 +235,6 @@ class DesktopPlayerBar extends StatelessWidget {
                       Icons.view_sidebar_outlined,
                       size: 20,
                       color: sidebarOpen ? AppColors.text : AppColors.textSub,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: context.tr('player.queueToggle'),
-                    onPressed: onToggleContext,
-                    icon: OwlSonicGlyph(
-                      type: OwlSonicGlyphType.queue,
-                      color: contextOpen ? AppColors.text : AppColors.textSub,
                     ),
                   ),
                   const Icon(
@@ -277,5 +297,103 @@ class DesktopPlayerBar extends StatelessWidget {
     final minutes = value.inMinutes;
     final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
     return '$minutes:$seconds';
+  }
+}
+
+class _DesktopSeekRow extends StatelessWidget {
+  const _DesktopSeekRow();
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: BlocBuilder<PlayerBloc, PlayerState>(
+      buildWhen: (prev, curr) =>
+          prev.position != curr.position ||
+          prev.duration != curr.duration ||
+          (prev.currentTrack == null) != (curr.currentTrack == null),
+      builder: (context, state) {
+        final hasTrack = state.currentTrack != null;
+        return Row(
+          children: [
+            SizedBox(
+              width: 40,
+              child: Text(
+                DesktopPlayerBar._format(state.position),
+                style: AppText.bodyXS,
+              ),
+            ),
+            Expanded(
+              child: SizedBox(
+                height: 14,
+                child: ProgressLine(
+                  progress: state.progress.clamp(0.0, 1.0),
+                  onSeek: !hasTrack
+                      ? null
+                      : (progress) {
+                          final clamped = progress.clamp(0.0, 1.0);
+                          context.read<PlayerBloc>().add(
+                            PlayerSeeked(
+                              Duration(
+                                milliseconds:
+                                    (state.duration.inMilliseconds * clamped)
+                                        .round(),
+                              ),
+                            ),
+                          );
+                        },
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 40,
+              child: Text(
+                DesktopPlayerBar._format(state.duration),
+                textAlign: TextAlign.end,
+                style: AppText.bodyXS,
+              ),
+            ),
+          ],
+        );
+      },
+    ),
+    );
+  }
+}
+
+class _HoverArtistLink extends StatefulWidget {
+  const _HoverArtistLink({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  State<_HoverArtistLink> createState() => _HoverArtistLinkState();
+}
+
+class _HoverArtistLinkState extends State<_HoverArtistLink> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Text(
+          widget.label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: AppText.bodyXS.copyWith(
+            color: _hovered ? AppColors.text : AppColors.textSub,
+            decoration: _hovered
+                ? TextDecoration.underline
+                : TextDecoration.none,
+            decorationColor: AppColors.text,
+          ),
+        ),
+      ),
+    );
   }
 }

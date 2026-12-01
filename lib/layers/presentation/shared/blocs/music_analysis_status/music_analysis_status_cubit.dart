@@ -58,19 +58,42 @@ class MusicAnalysisStatusCubit extends Cubit<MusicAnalysisStatusState> {
   final Stream<Map<String, String>>? _cloudStatusChanges;
   StreamSubscription<Map<String, String>>? _cloudSubscription;
 
+  int _computePendingCount(
+    Map<String, MusicAnalysisTask> tasks,
+    Map<String, String> cloud,
+  ) {
+    final activeIds = <String>{
+      for (final entry in tasks.entries)
+        if (entry.value.status == MusicAnalysisTaskStatus.queued ||
+            entry.value.status == MusicAnalysisTaskStatus.running)
+          entry.key,
+      for (final entry in cloud.entries)
+        if (entry.value == 'pending') entry.key,
+    };
+    return activeIds.length;
+  }
+
   void initialize() {
     _cloudSubscription ??= _cloudStatusChanges?.listen((statuses) {
-      if (!isClosed) emit(state.copyWith(cloudStatuses: statuses));
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          cloudStatuses: statuses,
+          pendingCount: _computePendingCount(state.activeTasks, statuses),
+        ),
+      );
     });
     _loadAnalyzed();
     _emotionsSubscription ??= _emotions.watchChanges().listen(
       (_) => _loadAnalyzed(),
     );
     _tasksSubscription ??= _tasks.watchAll().listen((items) {
+      if (isClosed) return;
+      final active = {for (final task in items) task.trackId: task};
       emit(
         state.copyWith(
-          activeTasks: {for (final task in items) task.trackId: task},
-          pendingCount: items.length,
+          activeTasks: active,
+          pendingCount: _computePendingCount(active, state.cloudStatuses),
         ),
       );
     });

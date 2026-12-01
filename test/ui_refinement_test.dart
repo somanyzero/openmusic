@@ -25,6 +25,7 @@ import 'package:owlsonic/layers/presentation/features/player/ui/widgets/wave_car
 import 'package:owlsonic/layers/presentation/features/playlist/bloc/playlist/playlist_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/search/bloc/search/search_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/search/ui/search_screen.dart';
+import 'package:owlsonic/layers/presentation/features/catalog/bloc/catalog_search_cubit.dart';
 import 'package:owlsonic/layers/presentation/features/track/bloc/track/track_bloc.dart';
 import 'package:owlsonic/layers/presentation/features/history/bloc/history/history_bloc.dart';
 import 'package:owlsonic/layers/presentation/shared/blocs/download_status/download_status_cubit.dart';
@@ -45,11 +46,22 @@ class _FakeDownloads extends Fake implements DownloadStatusCubit {
 
 class _FakeSearchBloc extends Fake implements SearchBloc {
   @override
-  SearchState get state => SearchInitial();
+  SearchState get state => const SearchInitial();
   @override
   Stream<SearchState> get stream => const Stream.empty();
   @override
   void add(SearchEvent event) {}
+  @override
+  Future<void> close() async {}
+}
+
+class _FakeCatalogSearchCubit extends Fake implements CatalogSearchCubit {
+  @override
+  CatalogSearchState get state => const CatalogSearchState();
+  @override
+  Stream<CatalogSearchState> get stream => const Stream.empty();
+  @override
+  void queryChanged(String raw) {}
   @override
   Future<void> close() async {}
 }
@@ -560,13 +572,13 @@ void main() {
   });
 
   group('Search', () {
-    testWidgets('idle search suggests artists from the real library', (
+    testWidgets('online search points to Library for local songs', (
       tester,
     ) async {
       await pumpApp(
         tester,
         size: const Size(390, 800),
-        home: const SearchScreen(),
+        home: SearchScreen(catalog: _FakeCatalogSearchCubit()),
         providers: [
           BlocProvider<SearchBloc>.value(value: _FakeSearchBloc()),
           BlocProvider<TrackBloc>.value(
@@ -578,15 +590,16 @@ void main() {
       expect(find.byKey(const ValueKey('search-idle')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('search-suggestion-Owl Artist')),
-        findsOne,
+        findsNothing,
       );
       // No oversized empty-state icon.
       expect(find.byIcon(Icons.search), findsOneWidget);
 
-      await tester.tap(find.text('SoundCloud'));
-      await tester.pump();
       expect(find.byKey(const ValueKey('search-online-hint')), findsOneWidget);
-      expect(find.textContaining('not your library'), findsOneWidget);
+      expect(
+        find.textContaining('Your own songs are searchable in Library'),
+        findsOneWidget,
+      );
     });
   });
 

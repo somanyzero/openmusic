@@ -1,0 +1,19 @@
+{
+  "items": [
+    {
+      "id": "musicbrainz",
+      "display_name": "MusicBrainz",
+      "enabled": true,
+      "live": false,
+      "capabilities": {
+        "search": true,
+        "metadata": true,
+        "charts": false,
+        "playback": false,
+        "offline": false,
+        "requires_user_auth": false,
+        "region_restricted": false
+      }
+    }
+  ]
+}

@@ -55,13 +55,12 @@ class AddTrackBloc extends Bloc<AddTrackEvent, AddTrackState> {
     }
   }
 
-  void _onUseResolvedTrackInput(
+  // Search results contain metadata, but stream access must be checked before
+  // the user can add a track whose download would fail immediately.
+  Future<void> _onUseResolvedTrackInput(
     UseResolvedTrackInput event,
     Emitter<AddTrackState> emit,
-  ) {
-    _previewRequest++;
-    emit(AddTrackPreviewLoaded(resolved: event.resolved));
-  }
+  ) => _onFetchTrackPreview(FetchTrackPreview(event.resolved.input), emit);
 
   Future<void> _onAddTrackToLibrary(
     AddTrackToLibrary event,
@@ -92,6 +91,7 @@ class AddTrackBloc extends Bloc<AddTrackEvent, AddTrackState> {
             operation: 'add_track.add_to_library',
           ),
           preview: event.resolved.firstTrack,
+          resolved: event.resolved,
         ),
       );
     }

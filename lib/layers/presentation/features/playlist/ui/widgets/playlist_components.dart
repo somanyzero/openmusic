@@ -128,6 +128,8 @@ class PlaylistEditableTrackItem extends StatelessWidget {
 class PlaylistTrackOptionsSheet extends StatelessWidget {
   final Track track;
   final VoidCallback onRemove;
+  final VoidCallback? onGoToArtist;
+  final VoidCallback? onGoToAlbum;
 
   /// Set for a song that is not part of the synced playlist yet.
   final VoidCallback? onSync;
@@ -136,6 +138,8 @@ class PlaylistTrackOptionsSheet extends StatelessWidget {
     super.key,
     required this.track,
     required this.onRemove,
+    this.onGoToArtist,
+    this.onGoToAlbum,
     this.onSync,
   });
 
@@ -208,6 +212,18 @@ class PlaylistTrackOptionsSheet extends StatelessWidget {
           ),
           const Divider(height: 1, color: AppColors.border),
           const SizedBox(height: 8),
+          if (onGoToArtist != null)
+            PlaylistSheetAction(
+              icon: Icons.person_outline_rounded,
+              label: context.tr('artistCatalog.goToArtist'),
+              onTap: onGoToArtist!,
+            ),
+          if (onGoToAlbum != null)
+            PlaylistSheetAction(
+              icon: Icons.album_outlined,
+              label: context.tr('album.goToAlbum'),
+              onTap: onGoToAlbum!,
+            ),
           if (onSync != null)
             PlaylistSheetAction(
               icon: Icons.cloud_upload_outlined,

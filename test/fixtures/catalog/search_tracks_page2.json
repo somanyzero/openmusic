@@ -1,0 +1,49 @@
+{
+  "items": [
+    {
+      "type": "track",
+      "id": "0192f1a0-0000-7000-8000-000000000003",
+      "title": "Digital Love",
+      "artists": [
+        {
+          "id": "0192f1a0-0000-7000-8000-0000000000a1",
+          "name": "Daft Punk"
+        }
+      ],
+      "album": {
+        "id": "0192f1a0-0000-7000-8000-0000000000b1",
+        "title": "Discovery"
+      },
+      "duration_ms": 320000,
+      "version": {
+        "kind": "original",
+        "label": null
+      },
+      "sources": [
+        {
+          "provider": "musicbrainz",
+          "provider_track_id": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+          "url": "https://musicbrainz.org/recording/8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+          "availability": "not_supported",
+          "capabilities": {
+            "search": true,
+            "metadata": true,
+            "charts": false,
+            "playback": false,
+            "offline": false,
+            "requires_user_auth": false,
+            "region_restricted": false
+          }
+        }
+      ]
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false,
+  "provider_status": [
+    {
+      "provider": "musicbrainz",
+      "status": "skipped"
+    }
+  ]
+}

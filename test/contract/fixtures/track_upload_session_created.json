@@ -1,0 +1,18 @@
+{
+  "id": "00000000-0000-7000-8000-000000000301",
+  "state": "created",
+  "track_id": "00000000-0000-7000-8000-000000000202",
+  "audio_upload": {
+    "url": "<signed-url-staging-put-redacted>",
+    "method": "PUT",
+    "headers": {
+      "Content-Type": "application/octet-stream"
+    },
+    "expires_in": 900
+  },
+  "artwork_upload": null,
+  "reject_code": null,
+  "track": null,
+  "retry_after_seconds": null,
+  "expires_at": "2026-04-20T12:15:00Z"
+}

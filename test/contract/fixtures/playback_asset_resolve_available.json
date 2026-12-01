@@ -1,0 +1,14 @@
+{
+  "asset_id": "<uuid-1>",
+  "status": "AVAILABLE",
+  "stream": {
+    "accept_ranges": true,
+    "content_length": 4096,
+    "duration_ms": 3000,
+    "expires_at": "<timestamp>",
+    "expires_in": 900,
+    "format": "mp3",
+    "mime_type": "audio/mpeg",
+    "url": "<signed-url: bearer secret, valid for expires_in seconds, never persist or log>"
+  }
+}

@@ -49,6 +49,8 @@ class TrackManifest {
     required this.trackId,
     required String title,
     String? sourceProvider,
+    String? providerTrackId,
+    int? providerDurationMs,
     String? artistName,
     String? albumTitle,
     String? albumArtist,
@@ -61,6 +63,19 @@ class TrackManifest {
        sourceType = sourceProvider == null
            ? TrackSourceKind.localUpload
            : TrackSourceKind.communityImport,
+       providerTrackId = sourceProvider != null && sourceProvider.length >= 2
+           ? _text(providerTrackId, maxLength: maxProviderTrackIdLength)
+           : null,
+       providerDurationMs =
+           sourceProvider != null &&
+               sourceProvider.length >= 2 &&
+               _text(providerTrackId, maxLength: maxProviderTrackIdLength) !=
+                   null &&
+               providerDurationMs != null &&
+               providerDurationMs >= 1 &&
+               providerDurationMs <= maxProviderDurationMs
+           ? providerDurationMs
+           : null,
        artistName = _text(artistName),
        albumTitle = _text(albumTitle),
        albumArtist = _text(albumArtist),
@@ -71,6 +86,8 @@ class TrackManifest {
   }
 
   static const maxTitleLength = 300;
+  static const maxProviderTrackIdLength = 128;
+  static const maxProviderDurationMs = 86400000;
   static const maxGenres = 20;
 
   final String trackId;
@@ -79,6 +96,10 @@ class TrackManifest {
 
   /// Only sent with [TrackSourceKind.communityImport].
   final String? sourceProvider;
+
+  /// Spec 020: original platform track id and reported duration for shared pool auto-publication.
+  final String? providerTrackId;
+  final int? providerDurationMs;
   final String? artistName;
   final String? albumTitle;
   final String? albumArtist;
@@ -92,6 +113,8 @@ class TrackManifest {
     'title': title,
     'source_type': sourceType.wire,
     'source_provider': ?sourceProvider,
+    'provider_track_id': ?providerTrackId,
+    'provider_duration_ms': ?providerDurationMs,
     'artist_name': ?artistName,
     'album_title': ?albumTitle,
     'album_artist': ?albumArtist,
@@ -109,6 +132,8 @@ class TrackManifest {
             TrackSourceKind.communityImport
         ? json['source_provider'] as String?
         : null,
+    providerTrackId: json['provider_track_id'] as String?,
+    providerDurationMs: json['provider_duration_ms'] as int?,
     artistName: json['artist_name'] as String?,
     albumTitle: json['album_title'] as String?,
     albumArtist: json['album_artist'] as String?,

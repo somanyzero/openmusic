@@ -490,7 +490,9 @@ void main() {
       final cloud = FakeCloud(initialTokens: tokens());
       await cloud.session.restore();
       final gate = Completer<void>();
+      final arrived = Completer<void>();
       cloud.backend.on('POST /v1/tracks', (request) async {
+        if (!arrived.isCompleted) arrived.complete();
         await gate.future;
         return FakeReply.error(401, 'token_expired');
       });
@@ -511,7 +513,7 @@ void main() {
       final run = service.importAll([
         CloudImportSource(key: 'k', audioPath: file.path, title: 'Song'),
       ]);
-      await pumpEventQueue(times: 50);
+      await arrived.future;
       await cloud.session.signIn(accountB());
       gate.complete();
       await run;

@@ -68,11 +68,16 @@ class PasswordResetCubit extends Cubit<PasswordResetState> {
     _resendAt = resendAt;
     _timer?.cancel();
     _tick();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    if (resendAt.isAfter(_now())) {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+    }
   }
 
   void _tick() {
-    if (isClosed) return;
+    if (isClosed) {
+      _timer?.cancel();
+      return;
+    }
     final resendAt = _resendAt;
     final now = _now();
     final left = resendAt == null || !resendAt.isAfter(now)
@@ -80,6 +85,9 @@ class PasswordResetCubit extends Cubit<PasswordResetState> {
         : (resendAt.difference(now).inMilliseconds / 1000).ceil();
     if (left != state.resendSecondsLeft) {
       emit(state.copyWith(resendSecondsLeft: left));
+    }
+    if (left == 0) {
+      _timer?.cancel();
     }
   }
 
@@ -120,6 +128,21 @@ class PasswordResetCubit extends Cubit<PasswordResetState> {
         _startTimer(_now().add(error.retryAfter ?? AuthRules.defaultCooldown));
       }
       emit(state.copyWith(submitting: false, error: authMessageFor(error)));
+    } catch (error) {
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          submitting: false,
+          error: authMessageFor(
+            const OwlSonicApiException(
+              kind: OwlSonicApiErrorKind.network,
+              code: 'unexpected_error',
+              message: 'Unexpected client failure',
+              retryable: true,
+            ),
+          ),
+        ),
+      );
     }
   }
 
@@ -136,6 +159,7 @@ class PasswordResetCubit extends Cubit<PasswordResetState> {
         newPassword: newPassword,
       );
       if (!isClosed) {
+        _timer?.cancel();
         emit(state.copyWith(submitting: false, step: PasswordResetStep.done));
       }
     } on OwlSonicApiException catch (error) {
@@ -147,18 +171,38 @@ class PasswordResetCubit extends Cubit<PasswordResetState> {
           codeDead: state.codeDead || error.code == 'CODE_ATTEMPTS_EXCEEDED',
         ),
       );
+    } catch (error) {
+      if (isClosed) return;
+      emit(
+        state.copyWith(
+          submitting: false,
+          error: authMessageFor(
+            const OwlSonicApiException(
+              kind: OwlSonicApiErrorKind.network,
+              code: 'unexpected_error',
+              message: 'Unexpected client failure',
+              retryable: true,
+            ),
+          ),
+        ),
+      );
     }
   }
 
   /// Back to the e-mail step (wrong address, or a dead code).
-  void changeEmail() => emit(
-    state.copyWith(
-      step: PasswordResetStep.email,
-      codeDead: false,
-      clearError: true,
-      clearNotice: true,
-    ),
-  );
+  void changeEmail() {
+    if (isClosed) return;
+    _timer?.cancel();
+    emit(
+      state.copyWith(
+        step: PasswordResetStep.email,
+        codeDead: false,
+        resendSecondsLeft: 0,
+        clearError: true,
+        clearNotice: true,
+      ),
+    );
+  }
 
   @override
   Future<void> close() {

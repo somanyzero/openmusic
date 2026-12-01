@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "NOT_FOUND",
+    "message": "Resource not found",
+    "retryable": false,
+    "request_id": "req-1",
+    "details": []
+  }
+}

@@ -8,6 +8,10 @@ class PlaybackSessionTable extends Table {
     #id,
     onDelete: KeyAction.setNull,
   )();
+
+  /// The slot being played; null for sessions saved before schema v21, which
+  /// are resolved from [currentTrackId] and [currentQueuePosition].
+  TextColumn get currentQueueItemId => text().nullable()();
   IntColumn get currentQueuePosition => integer()();
   IntColumn get positionMilliseconds => integer()();
   BoolColumn get shuffleEnabled => boolean()();

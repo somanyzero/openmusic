@@ -48,8 +48,16 @@ class FfprobeEmbeddedLyricsMetadataReader
 
   final String? appDirectory;
 
+  static final _appDownloadedStreamRegex = RegExp(
+    r'-(?:youtube|soundcloud)-[A-Za-z0-9_-]+\.m4a$',
+    caseSensitive: false,
+  );
+
   @override
   Future<EmbeddedLyricsMetadata> read(String filePath) async {
+    if (_appDownloadedStreamRegex.hasMatch(filePath)) {
+      return const EmbeddedLyricsMetadata();
+    }
     final resolvedPath = path.isAbsolute(filePath)
         ? filePath
         : path.join(appDirectory ?? '', filePath);

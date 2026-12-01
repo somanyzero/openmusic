@@ -2,6 +2,7 @@ import 'package:owlsonic/core/telemetry/analytics_tracker.dart';
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:owlsonic/core/services/account_scope.dart';
 import 'package:owlsonic/core/services/audio_player/playback_command_bus_impl.dart';
 import 'package:owlsonic/layers/domain/entities/artist.dart';
 import 'package:owlsonic/layers/domain/entities/listening_summary.dart';
@@ -24,6 +25,34 @@ import 'package:owlsonic/layers/presentation/features/player/bloc/player/player_
 /// Экран блокировки, наушники и Bluetooth обязаны вести себя ровно так же, как
 /// кнопки в приложении: политика живёт в SkipTrackUseCase, а не в адаптере.
 void main() {
+  test(
+    'leaving the account takes its private cloud songs out of the queue; local files stay',
+    () async {
+      final scope = AccountScope()..change('acc-b');
+      final cloud = Track(
+        id: '01a16e48-9402-7fa6-89dc-f7d529675b58',
+        title: 'Private cloud song',
+        artists: const [Artist(id: 'artist-1', name: 'Artist')],
+        duration: const Duration(minutes: 3),
+        source: const Source(type: SourceType.owlsonic, originalUrl: ''),
+        addedAt: DateTime.utc(2026),
+      );
+      final local = _track('a');
+      final harness = await _Harness.playingSecondTrack(
+        queue: [local, cloud],
+        accountScope: scope,
+      );
+      expect(harness.bloc.state.currentTrack?.id, cloud.id);
+
+      scope.change(null);
+      await _pump();
+
+      expect(harness.bloc.state.queue.map((t) => t.id), [local.id]);
+      expect(harness.bloc.state.currentTrack?.id, local.id);
+      await harness.dispose();
+    },
+  );
+
   test('system previous restarts the track past the threshold', () async {
     final harness = await _Harness.playingSecondTrack();
 
@@ -104,12 +133,15 @@ class _Harness {
   final _RecordingRecords records;
 
   /// Очередь из двух треков, текущий — второй: есть предыдущий, нет следующего.
-  static Future<_Harness> playingSecondTrack() async {
+  static Future<_Harness> playingSecondTrack({
+    List<Track>? queue,
+    AccountScope? accountScope,
+  }) async {
     final player = _FakeAudioPlayer();
     final commands = PlaybackCommandBusImpl();
     final records = _RecordingRecords();
     final sessions = _MemorySessions();
-    final tracks = [_track('a'), _track('b')];
+    final tracks = queue ?? [_track('a'), _track('b')];
     final bloc = PlayerBloc(
       analytics: const NoopAnalyticsTracker(),
       service: player,
@@ -124,6 +156,7 @@ class _Harness {
       skipTrack: const SkipTrackUseCase(),
       commands: commands,
       listeningTracker: ListeningTracker.disabled(),
+      accountScope: accountScope,
     );
     await _pump();
     bloc.add(PlayerQueueSet(tracks, startTrack: tracks[1], autoPlay: false));
